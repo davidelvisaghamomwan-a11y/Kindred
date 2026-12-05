@@ -80,25 +80,6 @@ data class MediaAlbum(
 /** Why a tap could not be applied to the selection. */
 enum class MediaSelectionRejection { NONE, MAX_REACHED, MIXED_MEDIA, SINGLE_VIDEO }
 
-/**
- * Crop framing offered by the post picker. The ratios are the same values
- * [com.example.ui.components.PhotoEditSettings.cropAspectRatio] uses, so the framing the user sees
- * in the picker is the framing [com.example.ui.components.KindredPhotoFilterProcessor.exportJpegDataUrl]
- * bakes into the uploaded JPEG. No extra post field is written for it.
- */
-enum class PostAspect(val ratio: Float, val label: String) {
-    SQUARE(1f, "1:1"),
-    PORTRAIT(4f / 5f, "4:5");
-
-    fun toggled(): PostAspect = if (this == SQUARE) PORTRAIT else SQUARE
-
-    companion object {
-        val DEFAULT: PostAspect = PORTRAIT
-
-        fun fromRatio(ratio: Float): PostAspect = if (ratio >= 0.9f) SQUARE else PORTRAIT
-    }
-}
-
 /** Outcome of a selection tap, exposing the rejection reason to the UI. */
 data class MediaSelectionToggle(
     val state: MediaSelectionState,
@@ -156,8 +137,6 @@ object StoryMediaHandoff {
  */
 data class MediaSelectionState(
     val selected: List<KindredMediaItem> = emptyList(),
-    /** Item currently framed by the large preview, independent of selection order. */
-    val activeId: Long? = null,
     val selectionMode: Boolean = false,
     val maxSelection: Int = 1,
     val allowMixedMedia: Boolean = true,
@@ -184,31 +163,12 @@ data class MediaSelectionState(
     fun withMediaRules(allowMixedMedia: Boolean, maxVideos: Int): MediaSelectionState =
         copy(allowMixedMedia = allowMixedMedia, maxVideos = maxVideos)
 
-    fun clear(): MediaSelectionState = copy(selected = emptyList(), activeId = null)
-
-    fun withActive(id: Long?): MediaSelectionState = copy(activeId = id)
-
-    /** Moves a selected item one or more places, keeping the numbered order the user sees. */
-    fun moveSelected(from: Int, to: Int): MediaSelectionState {
-        if (from !in selected.indices) return this
-        val target = to.coerceIn(0, selected.lastIndex)
-        if (target == from) return this
-        val reordered = selected.toMutableList()
-        val moved = reordered.removeAt(from)
-        reordered.add(target, moved)
-        return copy(selected = reordered)
-    }
+    fun clear(): MediaSelectionState = copy(selected = emptyList())
 
     fun toggle(item: KindredMediaItem): MediaSelectionToggle {
         val alreadySelected = selected.any { it.id == item.id || it.uri == item.uri }
         if (alreadySelected) {
-            val remaining = selected.filterNot { it.id == item.id }
-            return MediaSelectionToggle(
-                copy(
-                    selected = remaining,
-                    activeId = activeId.takeIf { id -> remaining.any { it.id == id } }
-                )
-            )
+            return MediaSelectionToggle(copy(selected = selected.filterNot { it.id == item.id }))
         }
         // Each mode declares which media shapes it supports; an unsupported tap is rejected with
         // a reason instead of silently dropping media later in the editor.
@@ -224,10 +184,10 @@ data class MediaSelectionState(
         }
         if (atLimit) {
             if (maxSelection == 1) {
-                return MediaSelectionToggle(copy(selected = listOf(item), activeId = item.id))
+                return MediaSelectionToggle(copy(selected = listOf(item)))
             }
             return MediaSelectionToggle(this, MediaSelectionRejection.MAX_REACHED)
         }
-        return MediaSelectionToggle(copy(selected = selected + item, activeId = item.id))
+        return MediaSelectionToggle(copy(selected = selected + item))
     }
 }
