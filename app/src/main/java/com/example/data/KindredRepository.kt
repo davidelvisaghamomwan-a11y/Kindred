@@ -1276,7 +1276,7 @@ class KindredRepository(
         val cleanInterests = interests.map { it.trim().take(40) }.filter { it.isNotBlank() }.distinct().take(8)
         val candidatePhotos = (profilePhotos + listOfNotNull(photoDataUrl))
             .map { it.trim() }
-            .filter { ProfilePhotoAudit.isRenderablePublicProfilePhoto(it) && (CloudMediaStorageService.isRemoteHttpUrl(it) || it.length <= 920_000) }
+            .filter { CloudMediaStorageService.isRemoteHttpUrl(it) && ProfilePhotoAudit.isRenderablePublicProfilePhoto(it) }
             .distinct()
             .take(1)
         val coarseLat = LocationAndGeoHelper.roundToCoarse(latitude.coerceIn(-90.0, 90.0))
@@ -1608,7 +1608,7 @@ class KindredRepository(
             .take(8)
         val candidatePhotos = profilePhotos
             .map { it.trim() }
-            .filter { ProfilePhotoAudit.isRenderablePublicProfilePhoto(it) && (CloudMediaStorageService.isRemoteHttpUrl(it) || it.length <= 920_000) }
+            .filter { CloudMediaStorageService.isRemoteHttpUrl(it) && ProfilePhotoAudit.isRenderablePublicProfilePhoto(it) }
             .distinct()
             .take(1)
 
@@ -2523,38 +2523,8 @@ class KindredRepository(
                             }
                         },
                         onFailure = { err ->
-                            if (!CloudMediaStorageService.isStorageUnavailableError(err)) {
-                                throw err
-                            }
-                            Log.w(
-                                CloudMediaStorageService.TAG,
-                                "Storage unavailable for chat video $videoRemotePath; using Firestore fallback",
-                                err
-                            )
-                            val inline = CloudMediaStorageService.readLocalFileAsDataUrl(
-                                file = preparedVideo.localCachedFile,
-                                mimeType = preparedVideo.mimeType
-                            )?.takeIf { it.length <= CloudMediaStorageService.MAX_INLINE_FIRESTORE_MEDIA_CHARS }
-                            if (inline != null) {
-                                payload["mediaDataUrl"] = inline
-                            } else {
-                                val chunks = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                    VideoClipHelper.streamFileIntoBase64Chunks(preparedVideo.localCachedFile)
-                                }
-                                if (chunks.isEmpty() || chunks.size > VideoClipHelper.MAX_CHUNKS) {
-                                    throw IllegalStateException(
-                                        "Video is too large for chat fallback (${chunks.size} chunks).",
-                                        err
-                                    )
-                                }
-                                socialRepo.uploadChunksToSubcollection(
-                                    parentCollection = socialRepo.messageMediaChunksRef(matchId, msgRef.id),
-                                    ownerUid = uid,
-                                    participantUids = sortedParticipants,
-                                    chunks = chunks
-                                )
-                                videoChunkCount = chunks.size.toLong()
-                            }
+                            // Never store chat video as base64 chunks in Firestore: it burns read/write quota.
+                            throw err
                         }
                     )
 

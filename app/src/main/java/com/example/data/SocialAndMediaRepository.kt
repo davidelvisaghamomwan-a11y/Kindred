@@ -459,32 +459,8 @@ class SocialAndMediaRepository(
                 )
             },
             onFailure = { err ->
-                if (!CloudMediaStorageService.isStorageUnavailableError(err)) {
-                    throw err
-                }
-                Log.w(
-                    CloudMediaStorageService.TAG,
-                    "Storage unavailable for $remotePath; falling back to Firestore video storage",
-                    err
-                )
-                val inline = CloudMediaStorageService.readLocalFileAsDataUrl(
-                    file = prepared.localCachedFile,
-                    mimeType = prepared.mimeType
-                )?.takeIf { it.length <= CloudMediaStorageService.MAX_INLINE_FIRESTORE_MEDIA_CHARS }
-                if (inline != null) {
-                    ResolvedVideoUpload(inlineMediaUrl = inline)
-                } else {
-                    val chunks = withContext(Dispatchers.IO) {
-                        VideoClipHelper.streamFileIntoBase64Chunks(prepared.localCachedFile)
-                    }
-                    if (chunks.isEmpty() || chunks.size > VideoClipHelper.MAX_CHUNKS) {
-                        throw IllegalStateException(
-                            "Video is too large for inline Firestore fallback (${chunks.size} chunks). Configure a Firebase Storage bucket to upload large videos.",
-                            err
-                        )
-                    }
-                    ResolvedVideoUpload(chunks = chunks)
-                }
+                // Never store video as base64 chunks in Firestore: it burns read/write quota.
+                throw err
             }
         )
     }
