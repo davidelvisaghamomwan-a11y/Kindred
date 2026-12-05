@@ -798,7 +798,6 @@ export async function handleScheduled(
     fetcher: deps.fetcher,
     nowMs: deps.nowMs?.() ?? Date.now(),
   });
-  await refreshFeedSnapshots(env, backend).catch(() => undefined);
 }
 
 export default {
