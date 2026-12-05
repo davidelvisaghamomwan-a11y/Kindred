@@ -1166,29 +1166,14 @@ class KindredViewModel(
         }
     }
 
+    /**
+     * Live Firestore snapshot listeners already update posts, stories and reels.
+     * Keep this callback for existing call sites, but do not issue duplicate one-shot
+     * collection reads after publishing, deleting, or returning to the feed.
+     */
     fun autoRefreshFeed() {
-        if (currentUserId.isBlank()) return
-        if (!isAutoFeedRefreshing.compareAndSet(false, true)) return
-        viewModelScope.launch {
-            try {
-                withTimeoutOrNull(8_000L) {
-                    val uid = currentUserId
-                    val postsJob = async { feedAndDiscoverySource.fetchFeedPosts(uid) }
-                    val storiesJob = async { socialRepo.fetchLatestActiveStories(uid) }
-                    val videosJob = async { feedAndDiscoverySource.fetchVideoFeed(uid) }
-                    postsJob.await()
-                    storiesJob.await()
-                    videosJob.await()
-                    _feedErrorMessage.value = null
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // Silent background auto-refresh: never disturb the user on transient offline checks
-            } finally {
-                isAutoFeedRefreshing.set(false)
-            }
-        }
+        // Intentionally no-op: observeFeedPosts/observeActiveStories/observeVideoFeed
+        // are the source of truth and deliver changes in real time.
     }
 
     val feedPostsState: StateFlow<List<FeedPost>> = combine(
