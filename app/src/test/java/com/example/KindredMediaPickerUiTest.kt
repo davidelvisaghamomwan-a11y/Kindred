@@ -166,12 +166,31 @@ class KindredMediaPickerUiTest {
     }
 
     @Test
+    fun postMode_defaultTapSelectsInsteadOfFinishingThePick() {
+        var delivered: List<KindredMediaItem> = emptyList()
+        setPicker(MediaPickerMode.POST) { delivered = it }
+        awaitTag("media_picker_item_1")
+
+        composeTestRule.onNodeWithTag("media_picker_item_1").performClick()
+        composeTestRule.onNodeWithTag("media_picker_item_3").performClick()
+
+        assertTrue(delivered.isEmpty())
+        composeTestRule.onNodeWithTag("media_picker_badge_1", useUnmergedTree = true).assertTextEquals("1")
+        composeTestRule.onNodeWithTag("media_picker_badge_3", useUnmergedTree = true).assertTextEquals("2")
+        composeTestRule.onNodeWithTag("media_picker_selection_count").assertTextEquals("2/10")
+
+        composeTestRule.onNodeWithTag("media_picker_next").performClick()
+        assertEquals(listOf(photo1.id, photo3.id), delivered.map { it.id })
+    }
+
+    @Test
     fun postMode_singleVideoSelectionCarriesDuration() {
         var delivered: List<KindredMediaItem> = emptyList()
         setPicker(MediaPickerMode.POST) { delivered = it }
         awaitTag("media_picker_item_1")
 
         composeTestRule.onNodeWithTag("media_picker_item_2").performClick()
+        composeTestRule.onNodeWithTag("media_picker_next").performClick()
         assertEquals(listOf(video2.id), delivered.map { it.id })
         assertEquals(KindredMediaType.VIDEO, delivered.first().type)
         assertEquals("0:09", delivered.first().formattedDuration)

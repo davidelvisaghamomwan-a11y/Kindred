@@ -166,6 +166,10 @@ fun KindredMediaPicker(
                 allowMixedMedia = mode == MediaPickerMode.STORY,
                 maxVideos = if (mode == MediaPickerMode.STORY) 1 else PostMediaRules.MAX_VIDEOS
             )
+                // A post picker starts in selection mode, like the reference gallery grid: every
+                // tile shows its order badge and tapping adds another photo instead of finishing
+                // the pick on the first tap. Single-item pickers keep their tap-to-continue mode.
+                .withSelectionMode(maxSelection > 1)
         )
     }
     var reloadKey by remember { mutableStateOf(0) }
@@ -380,18 +384,14 @@ fun KindredMediaPicker(
             deliver(listOf(item))
             return
         }
-        if (!selection.selectionMode) {
-            // Default mode: a tap continues straight into the Post editor flow.
-            if (maxSelection == 1) {
-                deliver(listOf(item))
-            } else {
-                val result = selection.toggle(item)
-                selection = result.state
-                deliver(result.state.selected)
-            }
+        // A single-item picker has nothing to accumulate, so a tap continues straight away.
+        if (maxSelection <= 1) {
+            deliver(listOf(item))
             return
         }
-        val result = selection.toggle(item)
+        // Multi-item pickers (posts) only hand off on Next. Tapping used to deliver here, which
+        // ended the pick with exactly one photo and made several-photo posts impossible.
+        val result = selection.withSelectionMode(true).toggle(item)
         selection = result.state
         if (result.rejection != MediaSelectionRejection.NONE) {
             showRejection(result.rejection)
