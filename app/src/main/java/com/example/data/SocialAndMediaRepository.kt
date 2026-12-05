@@ -2474,6 +2474,53 @@ class SocialAndMediaRepository(
         }
     }
 
+    /**
+     * Pins/unpins one of the signed-in user's own feed posts on their public profile.
+     * The profile document transaction makes the three-pin limit race-safe across devices.
+     */
+    suspend fun toggleProfilePostPin(postId: String): Result<Boolean> {
+        val cleanPostId = postId.trim()
+        if (cleanPostId.isBlank()) return Result.failure(IllegalArgumentException("Post ID is missing."))
+        var docPath = "publicProfiles"
+        return try {
+            val uid = requireUserId()
+            val postRef = db.collection("feedPosts").document(cleanPostId)
+            val profileRef = db.collection("publicProfiles").document(uid)
+            docPath = profileRef.path
+            val isPinned = db.runTransaction { transaction ->
+                val postSnapshot = transaction.get(postRef)
+                val profileSnapshot = transaction.get(profileRef)
+                if (!postSnapshot.exists()) throw IllegalArgumentException("This post no longer exists.")
+                if (!profileSnapshot.exists()) throw IllegalStateException("Your profile could not be found. Please reload and try again.")
+                val postOwner = postSnapshot.getString("userId").orEmpty()
+                    .ifBlank { postSnapshot.getString("authorId").orEmpty() }
+                if (postOwner != uid) throw SecurityException("You can only pin your own posts.")
+                val currentPins = (profileSnapshot.get("pinnedPostIds") as? List<*>)
+                    .orEmpty().filterIsInstance<String>().distinct().take(3)
+                val nextPins = if (cleanPostId in currentPins) {
+                    currentPins - cleanPostId
+                } else {
+                    if (currentPins.size >= 3) throw IllegalStateException("You can pin up to 3 posts. Unpin one first.")
+                    currentPins + cleanPostId
+                }
+                transaction.update(
+                    profileRef,
+                    mapOf(
+                        "pinnedPostIds" to nextPins,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                cleanPostId in nextPins
+            }.await()
+            Result.success(isPinned)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun toggleFeedPostLike(postId: String, currentlyLiked: Boolean): Result<Unit> {
         val cleanPostId = postId.trim()
         if (cleanPostId.isBlank()) {
