@@ -1113,6 +1113,23 @@ class KindredViewModel(
         }
     }
 
+    /**
+     * Turns raw Firestore/network errors into a message fit for the feed UI.
+     * The raw text (for example "RESOURCE_EXHAUSTED ... quota") is logged, never shown.
+     */
+    private fun friendlyFeedError(error: Throwable): String {
+        val raw = error.message.orEmpty()
+        return when {
+            raw.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
+                raw.contains("quota", ignoreCase = true) ->
+                "Kindred is temporarily unavailable because the daily data limit was reached. Please try again later."
+            raw.contains("UNAVAILABLE", ignoreCase = true) ||
+                raw.contains("network", ignoreCase = true) ->
+                "No connection right now. Check your internet and try again."
+            else -> "Unable to refresh feed from server"
+        }
+    }
+
     fun refreshFeed() {
         if (currentUserId.isBlank()) return
         if (_isFeedRefreshing.value) return
@@ -1129,7 +1146,8 @@ class KindredViewModel(
                     runCatching { storiesJob.await() }
                     runCatching { videosJob.await() }
                     postsRes.onFailure { err ->
-                        val message = err.localizedMessage ?: "Unable to refresh feed from server"
+                        Log.w(TAG, "Feed refresh failed: ${err.message}")
+                        val message = friendlyFeedError(err)
                         _feedErrorMessage.value = message
                         _actionStatusMessage.value = message
                     }
@@ -1138,7 +1156,7 @@ class KindredViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Feed refresh failed gracefully", e)
-                val message = e.localizedMessage ?: "Unable to refresh feed from server"
+                val message = friendlyFeedError(e)
                 _feedErrorMessage.value = message
                 _actionStatusMessage.value = message
             } finally {

@@ -140,7 +140,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
 import com.example.model.DiscoveryCandidate
 import com.example.model.FeedComment
@@ -167,7 +166,6 @@ import com.example.util.PreparedVideoUpload
 import com.example.util.ProfileCompletionUtils
 import com.example.util.ResolvedDeviceLocation
 import com.example.util.VideoClipHelper
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -506,14 +504,10 @@ fun HomeFeedScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(lifecycleOwner) {
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                delay(20_000L)
-                onAutoRefreshFeed()
-            }
-        }
-    }
+    // Live Firestore snapshot listeners already push new posts, stories and reels.
+    // The former 20-second server poll re-read up to ~185 documents per cycle and
+    // exhausted the free daily read quota, so it has been removed. Pull-to-refresh
+    // and the one-shot refresh on resume still work.
 
     val currentTopKey = displayedTimelineItems.firstOrNull()?.key
     LaunchedEffect(currentTopKey, feedListState.firstVisibleItemIndex) {
