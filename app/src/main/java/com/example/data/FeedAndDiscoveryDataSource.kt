@@ -14,11 +14,17 @@ import org.json.JSONObject
 
 object FeedAndDiscoveryConfig {
     /**
-     * Feature flag: Set to true once the Cloudflare Worker and KV binding are deployed.
+     * Feature flag: set to true once the Cloudflare Worker has a bound, populated FEED_KV.
      * When false (default), automatically falls back to Firestore queries.
+     *
+     * The flag is ignored while [cloudflareWorkerBaseUrl] is not a configured worker URL, and an
+     * empty snapshot from the worker always falls back to Firestore, so a stale or unbound KV can
+     * never show an empty feed.
      */
     var useCloudflareFeedOffload: Boolean = false
-    var cloudflareWorkerBaseUrl: String = "https://api.kindred.worker.dev"
+
+    /** Worker serving the cached feed snapshots; the same build-time URL media uploads use. */
+    var cloudflareWorkerBaseUrl: String = KindredMediaConfig.defaultBaseUrl()
 }
 
 interface FeedAndDiscoveryDataSource {
@@ -54,8 +60,12 @@ class CloudflareWorkerFeedDataSource(
 ) : FeedAndDiscoveryDataSource {
     private val TAG = "CloudflareWorkerFeed"
 
+    private fun offloadEnabled(): Boolean =
+        FeedAndDiscoveryConfig.useCloudflareFeedOffload &&
+            KindredMediaConfig.isConfiguredWorkerUrl(FeedAndDiscoveryConfig.cloudflareWorkerBaseUrl)
+
     override suspend fun fetchFeedPosts(viewerUid: String): Result<List<FeedPost>> {
-        if (!FeedAndDiscoveryConfig.useCloudflareFeedOffload) {
+        if (!offloadEnabled()) {
             return fallbackSource.fetchFeedPosts(viewerUid)
         }
         return withContext(Dispatchers.IO) {
@@ -68,10 +78,13 @@ class CloudflareWorkerFeedDataSource(
                 if (resp.isSuccessful) {
                     val bodyString = resp.body?.string().orEmpty()
                     val posts = parseFeedPostsJson(bodyString)
-                    if (posts.isNotEmpty()) {
+                    if (posts.isEmpty()) {
+                        Log.i(TAG, "Cloudflare worker feed returned an empty snapshot; falling back to Firestore")
+                        fallbackSource.fetchFeedPosts(viewerUid)
+                    } else {
                         socialRepo?.submitExternalRefreshedFeedPosts(posts)
+                        Result.success(posts)
                     }
-                    Result.success(posts)
                 } else {
                     Log.w(TAG, "Cloudflare worker feed fetch failed with HTTP ${resp.code}; falling back to Firestore")
                     fallbackSource.fetchFeedPosts(viewerUid)
@@ -84,7 +97,7 @@ class CloudflareWorkerFeedDataSource(
     }
 
     override suspend fun fetchVideoFeed(viewerUid: String): Result<List<VideoPost>> {
-        if (!FeedAndDiscoveryConfig.useCloudflareFeedOffload) {
+        if (!offloadEnabled()) {
             return fallbackSource.fetchVideoFeed(viewerUid)
         }
         return withContext(Dispatchers.IO) {
@@ -97,10 +110,13 @@ class CloudflareWorkerFeedDataSource(
                 if (resp.isSuccessful) {
                     val bodyString = resp.body?.string().orEmpty()
                     val videos = parseVideoPostsJson(bodyString)
-                    if (videos.isNotEmpty()) {
+                    if (videos.isEmpty()) {
+                        Log.i(TAG, "Cloudflare worker reels returned an empty snapshot; falling back to Firestore")
+                        fallbackSource.fetchVideoFeed(viewerUid)
+                    } else {
                         socialRepo?.submitExternalRefreshedVideoFeed(videos)
+                        Result.success(videos)
                     }
-                    Result.success(videos)
                 } else {
                     Log.w(TAG, "Cloudflare worker reels fetch failed with HTTP ${resp.code}; falling back to Firestore")
                     fallbackSource.fetchVideoFeed(viewerUid)
@@ -113,7 +129,7 @@ class CloudflareWorkerFeedDataSource(
     }
 
     override suspend fun fetchDiscoverableProfiles(userId: String): Result<List<PublicProfile>> {
-        if (!FeedAndDiscoveryConfig.useCloudflareFeedOffload) {
+        if (!offloadEnabled()) {
             return fallbackSource.fetchDiscoverableProfiles(userId)
         }
         return withContext(Dispatchers.IO) {
@@ -126,10 +142,13 @@ class CloudflareWorkerFeedDataSource(
                 if (resp.isSuccessful) {
                     val bodyString = resp.body?.string().orEmpty()
                     val profiles = parsePublicProfilesJson(bodyString)
-                    if (profiles.isNotEmpty()) {
+                    if (profiles.isEmpty()) {
+                        Log.i(TAG, "Cloudflare worker discovery returned an empty snapshot; falling back to Firestore")
+                        fallbackSource.fetchDiscoverableProfiles(userId)
+                    } else {
                         kindRepo?.submitExternalDiscoverableProfiles(profiles)
+                        Result.success(profiles)
                     }
-                    Result.success(profiles)
                 } else {
                     Log.w(TAG, "Cloudflare worker discovery fetch failed with HTTP ${resp.code}; falling back to Firestore")
                     fallbackSource.fetchDiscoverableProfiles(userId)

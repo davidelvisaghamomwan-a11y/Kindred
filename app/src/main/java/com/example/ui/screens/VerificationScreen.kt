@@ -108,11 +108,11 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.BlueTickPlan
 import com.example.model.ProfileVerificationRecord
 import com.example.model.PublicProfile
+import com.example.ui.components.KindredMediaImage
 import com.example.ui.components.KindredVerifiedBlue
 import com.example.ui.components.ProfileAvatarImage
 import com.example.ui.components.VerifiedBadgeIcon
@@ -782,8 +782,8 @@ fun VerificationScreen(
                                             modifier = Modifier.fillMaxSize()
                                         )
                                     } else {
-                                        AsyncImage(
-                                            model = savedSelfieUrl,
+                                        KindredMediaImage(
+                                            url = savedSelfieUrl,
                                             contentDescription = "Submitted verification selfie",
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()

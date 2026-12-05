@@ -657,8 +657,8 @@ private fun PhotoMessageBody(
                     .testTag("photo_bubble_image_${message.id}")
             )
         } else if (isRemotePhoto && !message.mediaDataUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = message.mediaDataUrl,
+            KindredMediaImage(
+                url = message.mediaDataUrl,
                 contentDescription = "Shared chat photo",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -769,8 +769,8 @@ private fun VideoMessageBody(
                     .background(Color.Black.copy(alpha = 0.28f))
             )
         } else if (isRemoteThumb && !message.thumbnailDataUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = message.thumbnailDataUrl,
+            KindredMediaImage(
+                url = message.thumbnailDataUrl,
                 contentDescription = "Video thumbnail",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

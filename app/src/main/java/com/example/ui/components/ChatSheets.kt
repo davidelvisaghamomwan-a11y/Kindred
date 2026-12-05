@@ -8,7 +8,6 @@ import android.widget.MediaController
 import android.widget.VideoView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
-import coil.compose.AsyncImage
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -498,8 +497,8 @@ internal fun MediaViewerDialog(
                             .clip(RoundedCornerShape(16.dp))
                     )
                 } else if (isRemotePhoto && !message.mediaDataUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = message.mediaDataUrl,
+                    KindredMediaImage(
+                        url = message.mediaDataUrl,
                         contentDescription = "Fullscreen chat photo",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
