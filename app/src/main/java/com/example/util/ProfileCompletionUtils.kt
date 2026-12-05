@@ -94,6 +94,8 @@ object ProfileCompletionUtils {
         if (authorProfile == null) return false
         val isOwner = viewerId.isNotBlank() && authorProfile.userId == viewerId
         if (authorProfile.suspended && !isOwner) return false
+        // Private accounts require an approved follow; friendship or matching is not enough.
+        if (authorProfile.isPrivateAccount()) return isOwner || isFollowing
         // A private account is follower-only even if the viewer is a friend/match.
         val visibility = if (authorProfile.isPrivateAccount()) {
             com.example.model.VisibilityLevel.FOLLOWERS_ONLY
@@ -121,6 +123,7 @@ object ProfileCompletionUtils {
         if (authorProfile == null) return false
         val isOwner = viewerId.isNotBlank() && authorProfile.userId == viewerId
         if (authorProfile.suspended && !isOwner) return false
+        if (authorProfile.isPrivateAccount()) return isOwner || isFollowing
         return canViewerSeeSection(
             visibility = if (authorProfile.isPrivateAccount()) {
                 com.example.model.VisibilityLevel.FOLLOWERS_ONLY
@@ -144,6 +147,7 @@ object ProfileCompletionUtils {
         if (authorProfile == null) return true
         val isOwner = viewerId.isNotBlank() && authorProfile.userId == viewerId
         if (authorProfile.suspended && !isOwner) return false
+        if (authorProfile.isPrivateAccount()) return isOwner || isFollowing
         val restrictive = if (authorProfile.isPrivateAccount()) {
             com.example.model.VisibilityLevel.FOLLOWERS_ONLY
         } else {

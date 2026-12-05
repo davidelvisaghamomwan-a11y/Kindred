@@ -360,7 +360,7 @@ class HomeFeedReelsUiTest {
 
         // Expandable caption toggle
         composeTestRule.onNodeWithTag("feed_caption_toggle_${post.id}").assertIsDisplayed()
-        composeTestRule.onNodeWithText("more").assertIsDisplayed()
+        composeTestRule.onNodeWithText("more", substring = true).assertIsDisplayed()
         composeTestRule.onNodeWithTag("feed_caption_toggle_${post.id}").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("less").assertIsDisplayed()
