@@ -1180,9 +1180,6 @@ private fun MainKindredApp(
                                         onDeleteFeedPost = { postId ->
                                             viewModel.deleteFeedPost(postId)
                                         },
-                                        onToggleProfilePostPin = { postId ->
-                                            viewModel.toggleProfilePostPin(postId)
-                                        },
                                         resolveFeedPostVideoFile = { post ->
                                             viewModel.resolveFeedPostVideoFile(context, post)
                                         },
@@ -1651,6 +1648,9 @@ private fun MainKindredApp(
                                         },
                                         onDeleteFeedPost = { postId ->
                                             viewModel.deleteFeedPost(postId)
+                                        },
+                                        onToggleProfilePostPin = { postId ->
+                                            viewModel.toggleProfilePostPin(postId)
                                         },
                                         resolveFeedPostVideoFile = { post ->
                                             viewModel.resolveFeedPostVideoFile(context, post)
