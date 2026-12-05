@@ -519,6 +519,12 @@ private fun MainKindredApp(
         }
     }
 
+    // ON_RESUME fires on every app switch, and each call re-reads the feed, stories and video
+    // queries. Skip the resume refresh when a full one already ran within the last minute;
+    // explicit user refreshes still call refreshFeed() directly and are unaffected.
+    val resumeFeedRefreshMinIntervalMs = 60_000L
+    val lastResumeFeedRefreshMs = remember { longArrayOf(0L) }
+
     DisposableEffect(lifecycleOwner, user.uid) {
         var heartbeatJob: Job? = null
 
@@ -551,7 +557,11 @@ private fun MainKindredApp(
                     presenceScope.launch {
                         runCatching { runAutoUpdateCheck(force = false) }
                     }
-                    viewModel.refreshFeed()
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - lastResumeFeedRefreshMs[0] >= resumeFeedRefreshMinIntervalMs) {
+                        lastResumeFeedRefreshMs[0] = nowMs
+                        viewModel.refreshFeed()
+                    }
                     viewModel.cleanupExpiredStoriesNow()
                 }
                 Lifecycle.Event.ON_STOP -> {

@@ -39,6 +39,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
@@ -1033,29 +1034,20 @@ class KindredRepository(
         val uid = auth.currentUser?.uid ?: return Result.success(Unit)
         val docRef = db.collection("presence").document(uid)
         return try {
-            val existing = docRef.get().await()
-            if (existing.exists()) {
-                val updates = mutableMapOf<String, Any>(
-                    "online" to online,
-                    "lastSeenAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                if (hideOnlineStatus != null) {
-                    updates["hideOnlineStatus"] = hideOnlineStatus
-                }
-                docRef.update(updates).await()
-            } else {
-                val payload = mutableMapOf<String, Any>(
-                    "userId" to uid,
-                    "online" to online,
-                    "lastSeenAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                if (hideOnlineStatus != null) {
-                    payload["hideOnlineStatus"] = hideOnlineStatus
-                }
-                docRef.set(payload).await()
+            // One merge write instead of get()+update(). The foreground heartbeat calls this
+            // every 45s, so the preceding read doubled the quota cost of keeping presence fresh
+            // (the read itself plus the rule lookups it triggers). A merge set still creates the
+            // document on first use, and the rules validate the merged result either way.
+            val payload = mutableMapOf<String, Any>(
+                "userId" to uid,
+                "online" to online,
+                "lastSeenAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (hideOnlineStatus != null) {
+                payload["hideOnlineStatus"] = hideOnlineStatus
             }
+            docRef.set(payload, SetOptions.merge()).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
