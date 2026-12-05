@@ -137,7 +137,9 @@ class KindredBackgroundService : Service() {
 
                         handleMatchMessagesUpdate(db, uid, records)
 
-                        val matchIds = records.map { it.id }.toSet()
+                        // Cap call listeners to the most recent matches: one listener per match
+                        // re-reads its whole calls subcollection on every change.
+                        val matchIds = records.map { it.id }.take(MAX_CALL_TRACKED_MATCHES).toSet()
                         val removed = callRegistrations.keys - matchIds
                         removed.forEach { oldId ->
                             callRegistrations.remove(oldId)?.remove()
@@ -404,8 +406,9 @@ class KindredBackgroundService : Service() {
         uid: String,
         myPosts: List<FeedPost>
     ) {
-        // Track comments on the 15 most recent posts to stay lightweight
-        val trackedPostIds = myPosts.take(15).map { it.id }.toSet()
+        // Track comments on only the most recent posts: each comment listener re-reads
+        // the whole comments subcollection on every change.
+        val trackedPostIds = myPosts.take(MAX_COMMENT_TRACKED_POSTS).map { it.id }.toSet()
         val removed = commentRegistrations.keys - trackedPostIds
         removed.forEach { oldPostId ->
             commentRegistrations.remove(oldPostId)?.remove()
@@ -554,6 +557,8 @@ class KindredBackgroundService : Service() {
         private const val PREFS_NAME = "kindred_background_sync"
         private const val KEY_ENABLED = "background_listener_enabled"
         private const val EXTRA_STARTED_AS_FOREGROUND = "extra_started_as_foreground"
+        private const val MAX_CALL_TRACKED_MATCHES = 10
+        private const val MAX_COMMENT_TRACKED_POSTS = 3
 
         fun isEnabled(context: Context): Boolean {
             return context.applicationContext
