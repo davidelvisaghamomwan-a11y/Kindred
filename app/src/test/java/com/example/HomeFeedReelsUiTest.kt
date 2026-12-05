@@ -8,6 +8,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -358,12 +359,16 @@ class HomeFeedReelsUiTest {
         composeTestRule.onNodeWithTag("stories_tray_row").assertIsDisplayed()
         composeTestRule.onNodeWithTag("add_story_button").assertIsDisplayed()
 
-        // Expandable caption toggle
-        composeTestRule.onNodeWithTag("feed_caption_toggle_${post.id}").assertIsDisplayed()
-        composeTestRule.onNodeWithText("more").assertIsDisplayed()
+        // Expandable caption toggle. Assert the label on the tagged toggle itself: the feed
+        // refreshes in the background, so a separate text lookup can resolve after layout moved
+        // the toggle and report a visible control as "not displayed".
+        composeTestRule.onNodeWithTag("feed_caption_toggle_${post.id}")
+            .assertIsDisplayed()
+            .assertTextContains("more", substring = true)
         composeTestRule.onNodeWithTag("feed_caption_toggle_${post.id}").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("less").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("feed_caption_toggle_${post.id}")
+            .assertTextContains("less", substring = true)
 
         // Expandable inline comments toggle
         composeTestRule.onNodeWithTag("feed_expand_comments_${post.id}").performClick()

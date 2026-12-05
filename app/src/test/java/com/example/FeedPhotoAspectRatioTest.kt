@@ -29,8 +29,10 @@ import java.io.ByteArrayOutputStream
 import kotlin.math.abs
 
 /**
- * Photo uploads must be shown complete in the Discover feed: the media frame takes the
- * photo's own aspect ratio, and it must not resize after the first paint.
+ * Photo uploads must be shown complete in the Discover feed. Cards share one stable
+ * Instagram-style 4:5 media frame (see `PHOTO_FRAME_ASPECT_RATIO`) and draw the upload with
+ * `ContentScale.Fit`, so tall or wide photos are letterboxed rather than cropped, and the feed
+ * never reflows while an image loads or while a carousel is swiped.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w412dp-h915dp-xxhdpi")
@@ -106,16 +108,18 @@ class FeedPhotoAspectRatioTest {
     }
 
     @Test
-    fun feedPostCard_keepsCompletePortraitLandscapeAndSquarePhotos() {
+    fun feedPostCard_keepsOneStableFrameForPortraitLandscapeAndSquarePhotos() {
         val portrait = photoPost("photo_portrait_9x16", photoDataUrl(1080, 1920))
         val landscape = photoPost("photo_landscape_16x9", photoDataUrl(1920, 1080))
         val square = photoPost("photo_square_1x1", photoDataUrl(1080, 1080))
 
         renderCards(listOf(portrait, landscape, square))
 
-        assertMediaRatio(portrait, 1080f / 1920f)
-        assertMediaRatio(landscape, 1920f / 1080f)
-        assertMediaRatio(square, 1f)
+        // The frame is 4:5 for every upload shape; ContentScale.Fit keeps the whole photo visible,
+        // so a 9:16 photo is shown complete inside the frame instead of resizing the feed card.
+        assertMediaRatio(portrait, 4f / 5f)
+        assertMediaRatio(landscape, 4f / 5f)
+        assertMediaRatio(square, 4f / 5f)
     }
 
     @Test

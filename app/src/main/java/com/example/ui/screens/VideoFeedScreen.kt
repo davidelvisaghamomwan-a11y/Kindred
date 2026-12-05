@@ -8,7 +8,12 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -1309,15 +1314,23 @@ private fun ReelPageItem(
                 }
             }
 
-                // Spinning audio artwork badge, kept lightweight and keyed to the Reel.
-                val albumRotation = remember { Animatable(0f) }
-                LaunchedEffect(isActive) {
-                    if (isActive) {
-                        while (true) albumRotation.animateTo(
-                            targetValue = albumRotation.value + 360f,
-                            animationSpec = tween(8_000)
-                        )
-                    }
+                // Spinning audio artwork badge. An infinite transition replaces the hand-rolled
+                // `while (true) animateTo` loop, which never completed: Compose idling therefore
+                // never went idle (Robolectric tests timed out) and the badge kept requesting
+                // frames even while the reel was not the active page.
+                val albumRotationDegrees = if (isActive) {
+                    val albumTransition = rememberInfiniteTransition(label = "reel_album_rotation")
+                    albumTransition.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 360f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 8_000, easing = LinearEasing),
+                            repeatMode = RepeatMode.Restart
+                        ),
+                        label = "reel_album_rotation_degrees"
+                    ).value
+                } else {
+                    0f
                 }
                 Box(
                     modifier = Modifier
@@ -1325,7 +1338,7 @@ private fun ReelPageItem(
                         .navigationBarsPadding()
                         .padding(end = 16.dp, bottom = 92.dp)
                         .size(42.dp)
-                        .graphicsLayer { rotationZ = albumRotation.value }
+                        .graphicsLayer { rotationZ = albumRotationDegrees }
                         .clip(CircleShape)
                         .border(2.dp, Color.White.copy(alpha = 0.8f), CircleShape)
                         .background(Color.DarkGray),
