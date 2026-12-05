@@ -492,13 +492,13 @@ fun HomeFeedScreen(
     var hasNewPostsBanner by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        onRefreshFeed()
+        onAutoRefreshFeed()
     }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                onRefreshFeed()
+                onAutoRefreshFeed()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -508,7 +508,8 @@ fun HomeFeedScreen(
     // Live Firestore snapshot listeners already push new posts, stories and reels.
     // The former 20-second server poll re-read up to ~185 documents per cycle and
     // exhausted the free daily read quota, so it has been removed. Pull-to-refresh
-    // and the one-shot refresh on resume still work.
+    // and explicit pull-to-refresh still work. Initial/resume callbacks use the
+    // no-read auto-refresh path because these listeners already provide live updates.
 
     val currentTopKey = displayedTimelineItems.firstOrNull()?.key
     LaunchedEffect(currentTopKey, feedListState.firstVisibleItemIndex) {
