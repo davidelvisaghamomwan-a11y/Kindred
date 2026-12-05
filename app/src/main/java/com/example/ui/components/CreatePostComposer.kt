@@ -466,7 +466,8 @@ fun CreatePostComposerSheet(
                     }
                 }
 
-                // Bottom action area: progress, failure, then the single primary action.
+                // Bottom action area: progress, failure, then the single primary action. Only
+                // media needs the editing step, so a caption-only post shares from here.
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -538,26 +539,13 @@ fun CreatePostComposerSheet(
                         }
                     }
 
-                    if (step == COMPOSER_CAPTION_STEP) {
-                        Button(
-                            onClick = {
-                                errorMsg = null
-                                step = COMPOSER_EDIT_STEP
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = CoralRose),
-                            enabled = !isPreparingMedia &&
-                                (photoUrls.isNotEmpty() || preparedVideo != null || caption.isNotBlank()),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("composer_next_btn")
-                        ) {
-                            Text("Next")
-                        }
-                    } else {
+                    val hasMedia = photoUrls.isNotEmpty() || preparedVideo != null
+                    if (step == COMPOSER_EDIT_STEP || !hasMedia) {
                         Button(
                             onClick = { publishPost() },
                             colors = ButtonDefaults.buttonColors(containerColor = CoralRose),
-                            enabled = !isPreparingMedia && !isPublishing,
+                            enabled = !isPreparingMedia && !isPublishing &&
+                                (hasMedia || caption.isNotBlank()),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("publish_post_submit_btn")
@@ -571,6 +559,20 @@ fun CreatePostComposerSheet(
                             } else {
                                 Text("Share")
                             }
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                errorMsg = null
+                                step = COMPOSER_EDIT_STEP
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = CoralRose),
+                            enabled = !isPreparingMedia,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("composer_next_btn")
+                        ) {
+                            Text("Next")
                         }
                     }
                 }
