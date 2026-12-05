@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -104,6 +105,69 @@ class CreatePostComposerFlowTest {
         return bitmap
     }
 
+    /**
+     * The action button must be painted inside the dialog's visible area. Asserting the tag exists
+     * is not enough: a bottom bar can reserve its height and still draw nothing, which is the
+     * regression that left the caption step without a Next button on device.
+     */
+    private fun assertActionButtonVisible(tag: String) {
+        val button = composeTestRule.onNodeWithTag(tag)
+        val buttonBounds = button.fetchSemanticsNode().boundsInRoot
+        val sheetBounds = composeTestRule
+            .onNodeWithTag("create_post_composer_sheet")
+            .fetchSemanticsNode()
+            .boundsInRoot
+
+        assertTrue("$tag has no size: $buttonBounds", buttonBounds.width > 0f && buttonBounds.height > 0f)
+        assertTrue(
+            "$tag starts above the dialog's visible area: $buttonBounds vs $sheetBounds",
+            buttonBounds.top >= sheetBounds.top - TOLERANCE_PX
+        )
+        assertTrue(
+            "$tag starts left of the dialog's visible area: $buttonBounds vs $sheetBounds",
+            buttonBounds.left >= sheetBounds.left - TOLERANCE_PX
+        )
+        assertTrue(
+            "$tag runs past the dialog's right edge: $buttonBounds vs $sheetBounds",
+            buttonBounds.right <= sheetBounds.right + TOLERANCE_PX
+        )
+        assertTrue(
+            "$tag sits below the dialog's visible bottom: $buttonBounds vs $sheetBounds",
+            buttonBounds.bottom <= sheetBounds.bottom + TOLERANCE_PX
+        )
+        button.assertIsDisplayed()
+    }
+
+    @Test
+    fun composerActionsArePaintedInsideTheDialogNotJustInTheSemanticsTree() {
+        val pickedPhoto = photoDataUrl()
+
+        composeTestRule.mainClock.autoAdvance = false
+        composeTestRule.setContent {
+            MaterialTheme {
+                Box(modifier = Modifier.size(412.dp, 915.dp)) {
+                    CreatePostComposerSheet(
+                        myProfile = me,
+                        initialPhotos = listOf(pickedPhoto),
+                        onDismiss = {},
+                        onPublish = { _, _, _, _ -> },
+                        onPublishWithResult = { _, _, _, _, onComplete -> onComplete(true, null) }
+                    )
+                }
+            }
+        }
+
+        pumpCompose()
+        // Caption step: Next has to be on screen, not merely present in the semantics tree.
+        assertActionButtonVisible("composer_next_btn")
+
+        composeTestRule.onNodeWithTag("composer_next_btn").performClick()
+        pumpCompose()
+
+        // Edit step: Share sits under the filters and has to be reachable the same way.
+        assertActionButtonVisible("publish_post_submit_btn")
+    }
+
     @Test
     fun captionThenNextThenSharePublishesTheCaptionWithTheExportedJpegPhoto() {
         var publishedCaption: String? = null
@@ -192,5 +256,6 @@ class CreatePostComposerFlowTest {
     private companion object {
         private const val JPEG_PREFIX = "data:image/jpeg;base64,"
         private const val PUBLISH_TIMEOUT_MS = 5_000L
+        private const val TOLERANCE_PX = 1f
     }
 }
