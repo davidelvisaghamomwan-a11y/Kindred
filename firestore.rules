@@ -592,7 +592,10 @@ service cloud.firestore {
              request.resource.data.get('testCommunityId', '') == resource.data.get('testCommunityId', '') &&
              (!resource.data.get('isTestAccount', false) || (!request.resource.data.get('isVerified', false) && request.resource.data.get('verifiedTier', '') == '')) &&
              isValidTimestamp(request.resource.data.updatedAt) &&
-             changed.hasOnly(['displayName', 'age', 'dateOfBirth', 'gender', 'bio', 'cityLabel', 'country', 'coarseLatitude', 'coarseLongitude', 'geohash', 'geohash3', 'geohash4', 'interests', 'photoDataUrl', 'photoStoragePath', 'profilePhotos', 'photoStoragePaths', 'avatarSeed', 'discoverable', 'profileCompleted', 'hideOnlineStatus', 'photosVisibility', 'videosVisibility', 'infoVisibility', 'username', 'usernameChangeMonth', 'usernameChangesInMonth', 'pronouns', 'profileLink', 'pageInfo', 'category', 'isVerified', 'verifiedTier', 'isTestAccount', 'testCommunityId', 'createdAt', 'updatedAt']) &&
+             (!changed.hasAny(['pinnedPostIds']) ||
+               (request.resource.data.get('pinnedPostIds', []) is list &&
+                request.resource.data.get('pinnedPostIds', []).size() <= 3)) &&
+             changed.hasOnly(['displayName', 'age', 'dateOfBirth', 'gender', 'bio', 'cityLabel', 'country', 'coarseLatitude', 'coarseLongitude', 'geohash', 'geohash3', 'geohash4', 'interests', 'photoDataUrl', 'photoStoragePath', 'profilePhotos', 'photoStoragePaths', 'avatarSeed', 'discoverable', 'profileCompleted', 'hideOnlineStatus', 'photosVisibility', 'videosVisibility', 'infoVisibility', 'username', 'usernameChangeMonth', 'usernameChangesInMonth', 'pronouns', 'profileLink', 'pageInfo', 'category', 'isVerified', 'verifiedTier', 'isTestAccount', 'testCommunityId', 'pinnedPostIds', 'createdAt', 'updatedAt']) &&
              (
                !changed.hasAny(['isVerified', 'verifiedTier']) ||
                (
