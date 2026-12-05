@@ -3,15 +3,12 @@ package com.example.ui.components
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -19,6 +16,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -26,44 +24,37 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -71,20 +62,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.model.PublicProfile
 import com.example.ui.theme.CoralRose
-import com.example.util.PreparedVideoUpload
 import com.example.util.MediaImageHelper
+import com.example.util.PreparedVideoUpload
 import com.example.util.VideoClipHelper
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun CreatePostInlineBanner(
@@ -180,10 +174,12 @@ fun CreatePostInlineBanner(
     }
 }
 
-private const val COMPOSER_EDIT_STEP = 0
-private const val COMPOSER_SETTINGS_STEP = 1
+/** Step one: the caption, the picked photos and the ways to add more media. */
+private const val COMPOSER_CAPTION_STEP = 0
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** Step two: filters, crop and adjustments, with the Share button underneath them. */
+private const val COMPOSER_EDIT_STEP = 1
+
 @Composable
 fun CreatePostComposerSheet(
     myProfile: PublicProfile?,
@@ -208,15 +204,11 @@ fun CreatePostComposerSheet(
     var preparedVideo by remember { mutableStateOf<PreparedVideoUpload?>(initialVideo) }
     var isPreparingMedia by remember { mutableStateOf(false) }
     var isPublishing by remember { mutableStateOf(false) }
+    var publishFailed by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
-    // Photo editing and post settings are separate steps, like the reference flow: edit the
-    // selected photos, tap Next, then caption and share options. Text-only and video-only posts
-    // open straight on the settings step.
-    var step by remember {
-        mutableIntStateOf(
-            if (initialPhotos.isEmpty() && initialVideo == null) COMPOSER_SETTINGS_STEP else COMPOSER_EDIT_STEP
-        )
-    }
+    // Caption first, then the editing step. Photos picked from the inline banner land straight on
+    // the caption step, where the picked media and the caption are visible together.
+    var step by remember { mutableIntStateOf(COMPOSER_CAPTION_STEP) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -254,8 +246,6 @@ fun CreatePostComposerSheet(
                         }
                     }
                 }
-                // Freshly picked photos go to the editing step, then Next opens the settings.
-                if (photoUrls.isNotEmpty()) step = COMPOSER_EDIT_STEP
                 isPreparingMedia = false
             }
         }
@@ -282,6 +272,79 @@ fun CreatePostComposerSheet(
         }
     }
 
+    // Shared by the Share button and Retry so a failed publish keeps the caption and the edits.
+    fun publishPost() {
+        if (isPublishing) return
+        val trimmedCaption = caption.trim()
+        if (trimmedCaption.isBlank() && photoUrls.isEmpty() && preparedVideo == null) {
+            errorMsg = "Add a caption or media before posting"
+            return
+        }
+        isPublishing = true
+        publishFailed = false
+        errorMsg = null
+        val finalCaption = trimmedCaption
+        val sourcePhotos = photoUrls.toList()
+        val editSettings = photoEditSettings.toList()
+        val vid = preparedVideo
+
+        scope.launch {
+            try {
+                // Bake the preview crop, filter and adjustments into each image before upload.
+                val exportedPhotos = sourcePhotos.mapIndexed { index, source ->
+                    KindredPhotoFilterProcessor.exportJpegDataUrl(
+                        source,
+                        editSettings.getOrElse(index) { PhotoEditSettings() }
+                    ) ?: throw IllegalStateException("Could not export photo ${index + 1}")
+                }
+                val firstPhoto = exportedPhotos.firstOrNull()
+                // The repository removes duplicates between firstPhoto and this list.
+                val multiPhotos = if (exportedPhotos.size > 1) exportedPhotos else emptyList()
+                kotlinx.coroutines.withTimeout(com.example.data.CloudMediaStorageService.UPLOAD_TIMEOUT_MS + 5_000L) {
+                    val pubResult = onPublishWithResult
+                    if (pubResult != null) {
+                        var done = false
+                        pubResult(finalCaption, firstPhoto, multiPhotos, vid) { success, errMsg ->
+                            done = true
+                            isPublishing = false
+                            if (success) {
+                                onDismiss()
+                            } else {
+                                if (vid != null && !vid.localCachedFile.exists()) {
+                                    preparedVideo = null
+                                }
+                                publishFailed = true
+                                errorMsg = errMsg ?: "Publish failed. Please try again."
+                            }
+                        }
+                        while (!done) { kotlinx.coroutines.delay(100L) }
+                    } else {
+                        onPublish(finalCaption, firstPhoto, multiPhotos, vid)
+                        isPublishing = false
+                        onDismiss()
+                    }
+                }
+            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                android.util.Log.e("CreatePostComposer", "Publish timed out", e)
+                if (vid != null && !vid.localCachedFile.exists()) preparedVideo = null
+                publishFailed = true
+                errorMsg = "Publishing timed out. Check network connection."
+                isPublishing = false
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                isPublishing = false
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e("CreatePostComposer", "Publish error", e)
+                if (vid != null && !vid.localCachedFile.exists()) preparedVideo = null
+                publishFailed = true
+                errorMsg = e.localizedMessage ?: "Publish failed"
+                isPublishing = false
+            } finally {
+                isPublishing = false
+            }
+        }
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -296,28 +359,26 @@ fun CreatePostComposerSheet(
                 modifier = Modifier
                     .fillMaxSize()
                     .imePadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp)
-                    .testTag("create_post_composer_sheet"),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .testTag("create_post_composer_sheet")
             ) {
-                // Top Action Bar
+                // Top action bar: X on the caption step, back arrow while editing. Sharing only
+                // happens from the button under the editing controls.
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val canReturnToEditing = step == COMPOSER_SETTINGS_STEP &&
-                        (photoUrls.isNotEmpty() || preparedVideo != null)
                     IconButton(
                         onClick = {
-                            if (canReturnToEditing) step = COMPOSER_EDIT_STEP else onDismiss()
+                            if (isPublishing) return@IconButton
+                            if (step == COMPOSER_EDIT_STEP) step = COMPOSER_CAPTION_STEP else onDismiss()
                         }
                     ) {
-                        if (canReturnToEditing) {
+                        if (step == COMPOSER_EDIT_STEP) {
                             Icon(
                                 Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Back to editing"
+                                contentDescription = "Back to caption"
                             )
                         } else {
                             Icon(Icons.Filled.Close, contentDescription = "Close")
@@ -326,306 +387,408 @@ fun CreatePostComposerSheet(
                     Text(
                         text = "New Post",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1
                     )
-                    TextButton(
-                        onClick = {
-                            if (isPublishing) return@TextButton
-                            val trimmedCaption = caption.trim()
-                            if (trimmedCaption.isBlank() && photoUrls.isEmpty() && preparedVideo == null) {
-                                errorMsg = "Add a caption or media before posting"
-                                return@TextButton
-                            }
-                            isPublishing = true
-                            errorMsg = null
-                            val finalCaption = trimmedCaption
-                            val sourcePhotos = photoUrls.toList()
-                            val editSettings = photoEditSettings.toList()
-                            val vid = preparedVideo
-
-                            scope.launch {
-                                try {
-                                    // Bake the preview edits into each selected image before upload.
-                                    val exportedPhotos = sourcePhotos.mapIndexed { index, source ->
-                                        KindredPhotoFilterProcessor.exportJpegDataUrl(
-                                            source,
-                                            editSettings.getOrElse(index) { PhotoEditSettings() }
-                                        ) ?: throw IllegalStateException("Could not export photo ${index + 1}")
-                                    }
-                                    val firstPhoto = exportedPhotos.firstOrNull()
-                                    // The repository removes duplicates between firstPhoto and this list.
-                                    val multiPhotos = if (exportedPhotos.size > 1) exportedPhotos else emptyList()
-                                    kotlinx.coroutines.withTimeout(com.example.data.CloudMediaStorageService.UPLOAD_TIMEOUT_MS + 5_000L) {
-                                        val pubResult = onPublishWithResult
-                                        if (pubResult != null) {
-                                            var done = false
-                                            pubResult(finalCaption, firstPhoto, multiPhotos, vid) { success, errMsg ->
-                                                done = true
-                                                isPublishing = false
-                                                if (success) {
-                                                    onDismiss()
-                                                } else {
-                                                    if (vid != null && !vid.localCachedFile.exists()) {
-                                                        preparedVideo = null
-                                                    }
-                                                    errorMsg = errMsg ?: "Publish failed. Please try again."
-                                                }
-                                            }
-                                            while (!done) { kotlinx.coroutines.delay(100L) }
-                                        } else {
-                                            onPublish(finalCaption, firstPhoto, multiPhotos, vid)
-                                            isPublishing = false
-                                            onDismiss()
-                                        }
-                                    }
-                                } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-                                    android.util.Log.e("CreatePostComposer", "Publish timed out", e)
-                                    if (vid != null && !vid.localCachedFile.exists()) preparedVideo = null
-                                    errorMsg = "Publishing timed out. Check network connection."
-                                    isPublishing = false
-                                } catch (e: kotlinx.coroutines.CancellationException) {
-                                    isPublishing = false
-                                    throw e
-                                } catch (e: Exception) {
-                                    android.util.Log.e("CreatePostComposer", "Publish error", e)
-                                    if (vid != null && !vid.localCachedFile.exists()) preparedVideo = null
-                                    errorMsg = e.localizedMessage ?: "Publish failed"
-                                    isPublishing = false
-                                } finally {
-                                    isPublishing = false
-                                }
-                            }
-                        },
-                        enabled = !isPreparingMedia && !isPublishing && (caption.isNotBlank() || photoUrls.isNotEmpty() || preparedVideo != null),
-                        modifier = Modifier.testTag("publish_post_submit_btn")
-                    ) {
-                        if (isPublishing) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = CoralRose, strokeWidth = 2.dp)
-                        } else {
-                            Text("Share", color = CoralRose, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
+                    Spacer(modifier = Modifier.width(48.dp))
                 }
 
-                if (step == COMPOSER_EDIT_STEP) {
-                // Author Header
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp)
+                        .padding(top = 4.dp, bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    ProfileAvatarImage(
-                        photoDataUrl = myProfile?.photoDataUrl,
-                        displayName = myProfile?.displayName ?: "Me",
-                        seed = myProfile?.avatarSeed ?: "me",
-                        modifier = Modifier.size(46.dp),
-                        shape = CircleShape,
-                        initialsFontSizeSp = 16
-                    )
-                    Column {
-                        Text(
-                            text = myProfile?.displayName ?: "Kindred Member",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
+                    if (isPreparingMedia) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(color = CoralRose, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                            Text("Preparing media...", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+
+                    if (step == COMPOSER_CAPTION_STEP) {
+                        ComposerCaptionStep(
+                            myProfile = myProfile,
+                            photos = photoUrls.toList(),
+                            photoAspects = photoEditSettings.map { it.cropAspectRatio },
+                            video = preparedVideo,
+                            caption = caption,
+                            onCaptionChange = { if (it.length <= 1000) caption = it },
+                            onPickPhotos = {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            onPickVideo = {
+                                videoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                )
+                            },
+                            onRemoveVideo = {
+                                VideoClipHelper.cleanupPreparedUpload(preparedVideo)
+                                preparedVideo = null
+                            }
+                        )
+                    } else {
+                        ComposerEditStep(
+                            photos = photoUrls.toList(),
+                            settings = photoEditSettings.toList(),
+                            selectedIndex = selectedPhotoIndex,
+                            video = preparedVideo,
+                            onSelectPhoto = { selectedPhotoIndex = it },
+                            onSettingsChange = { index, settings ->
+                                if (index in photoEditSettings.indices) photoEditSettings[index] = settings
+                            },
+                            onApplyToAll = {
+                                val selectedSettings = photoEditSettings.getOrNull(selectedPhotoIndex)
+                                    ?: PhotoEditSettings()
+                                photoEditSettings.indices.forEach { photoEditSettings[it] = selectedSettings }
+                                selectedPhotoIndex = selectedPhotoIndex.coerceIn(0, (photoUrls.size - 1).coerceAtLeast(0))
+                            },
+                            onReset = {
+                                if (selectedPhotoIndex in photoEditSettings.indices) {
+                                    photoEditSettings[selectedPhotoIndex] = PhotoEditSettings()
+                                }
+                            },
+                            onRemovePhoto = { index ->
+                                if (index in photoUrls.indices) photoUrls.removeAt(index)
+                                if (index in photoEditSettings.indices) photoEditSettings.removeAt(index)
+                                selectedPhotoIndex = selectedPhotoIndex.coerceAtMost((photoUrls.size - 1).coerceAtLeast(0))
+                            }
                         )
                     }
                 }
 
-                // Loading media
-                if (isPreparingMedia) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CircularProgressIndicator(color = CoralRose, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Text("Preparing media...", style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-
-                // Original photo data URLs stay unchanged while filters are previewed.
-                // The selected edits are exported to JPEG only when the user shares.
-                if (photoUrls.isNotEmpty()) {
-                    KindredPhotoEditor(
-                        photos = photoUrls.toList(),
-                        settings = photoEditSettings.toList(),
-                        selectedIndex = selectedPhotoIndex,
-                        onSelectPhoto = { selectedPhotoIndex = it },
-                        onSettingsChange = { index, settings ->
-                            if (index in photoEditSettings.indices) photoEditSettings[index] = settings
-                        },
-                        onApplyToAll = {
-                            val selectedSettings = photoEditSettings.getOrNull(selectedPhotoIndex) ?: PhotoEditSettings()
-                            photoEditSettings.indices.forEach { photoEditSettings[it] = selectedSettings }
-                        },
-                        onReset = {
-                            if (selectedPhotoIndex in photoEditSettings.indices) {
-                                photoEditSettings[selectedPhotoIndex] = PhotoEditSettings()
-                            }
-                        },
-                        onRemovePhoto = { index ->
-                            if (index in photoUrls.indices) photoUrls.removeAt(index)
-                            if (index in photoEditSettings.indices) photoEditSettings.removeAt(index)
-                            selectedPhotoIndex = selectedPhotoIndex.coerceAtMost((photoUrls.size - 1).coerceAtLeast(0))
-                        },
-                        modifier = Modifier.testTag("composer_photo_filter_editor")
-                    )
-                }
-
-                if (preparedVideo != null) {
-                    val clip = preparedVideo!!
-                    Text(
-                        text = "Attached Video Clip",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    val thumb = remember(clip.thumbnailDataUrl) {
-                        clip.thumbnailDataUrl?.let { MediaImageHelper.decodeBase64DataUrl(it) }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(clip.feedAspectRatio)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xFF14101A))
-                    ) {
-                        if (thumb != null) {
-                            Image(bitmap = thumb, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-                        }
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(42.dp).align(Alignment.Center))
-                        IconButton(
-                            onClick = {
-                                VideoClipHelper.cleanupPreparedUpload(preparedVideo)
-                                preparedVideo = null
-                            },
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(8.dp)
-                                .size(32.dp)
-                                .background(Color.Black.copy(alpha = 0.6f), CircleShape)
-                        ) {
-                            Icon(Icons.Filled.Close, contentDescription = "Remove video", tint = Color.White, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                }
-
-                // Add Media Buttons
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("composer_pick_photos_btn")
-                    ) {
-                        Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, tint = CoralRose)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Add Photos")
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            videoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                            )
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("composer_pick_video_btn")
-                    ) {
-                        Icon(Icons.Filled.VideoLibrary, contentDescription = null, tint = CoralRose)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Add Video")
-                    }
-                }
-
-                Button(
-                    onClick = { step = COMPOSER_SETTINGS_STEP },
-                    colors = ButtonDefaults.buttonColors(containerColor = CoralRose),
-                    enabled = !isPreparingMedia && (photoUrls.isNotEmpty() || preparedVideo != null),
+                // Bottom action area: progress, failure, then the single primary action.
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("composer_edit_next_btn")
+                        .padding(horizontal = 16.dp)
+                        .padding(top = 4.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Next")
-                }
-                }
-
-                if (step == COMPOSER_SETTINGS_STEP) {
-                    PostComposerSettingsBody(
-                        caption = caption,
-                        onCaptionChange = { if (it.length <= 1000) caption = it },
-                        thumbnailDataUrl = photoUrls.firstOrNull(),
-                        // A composer opened without media still needs a way in, since the
-                        // Add Photos control lives on the editing step.
-                        onAddMedia = if (photoUrls.isEmpty() && preparedVideo == null) {
-                            {
-                                photoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    if (isPublishing) {
+                        val hasMediaToUpload = preparedVideo != null || photoUrls.isNotEmpty()
+                        val progressFraction = (uploadProgress ?: 0f).coerceIn(0f, 1f)
+                        val pct = (progressFraction * 100).toInt()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("create_post_upload_progress"),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (hasMediaToUpload) {
+                                // Photos and videos both use the real byte-transfer progress from Cloudflare.
+                                LinearProgressIndicator(
+                                    progress = { progressFraction },
+                                    color = CoralRose,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("create_post_upload_progress_bar")
+                                )
+                                Text(
+                                    text = if (preparedVideo != null) {
+                                        "Uploading video... $pct%"
+                                    } else if (photoUrls.size > 1) {
+                                        "Uploading ${photoUrls.size} photos... $pct%"
+                                    } else {
+                                        "Uploading photo... $pct%"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("create_post_upload_progress_label")
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    color = CoralRose,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Text(
+                                    text = "Sharing post...",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                        } else {
-                            null
                         }
-                    )
-                }
+                    }
 
+                    if (errorMsg != null) {
+                        Text(
+                            text = errorMsg.orEmpty(),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
 
+                    if (publishFailed && !isPublishing) {
+                        OutlinedButton(
+                            onClick = { publishPost() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("composer_retry_btn")
+                        ) {
+                            Text("Retry", color = CoralRose, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
 
-                if (isPublishing) {
-                    val hasMediaToUpload = preparedVideo != null || photoUrls.isNotEmpty()
-                    val progressFraction = (uploadProgress ?: 0f).coerceIn(0f, 1f)
-                    val pct = (progressFraction * 100).toInt()
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("create_post_upload_progress"),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (hasMediaToUpload) {
-                            // Videos and photos both use the real byte-transfer progress from Cloudflare.
-                            LinearProgressIndicator(
-                                progress = { progressFraction },
-                                color = CoralRose,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("create_post_upload_progress_bar")
-                            )
-                            Text(
-                                text = if (preparedVideo != null) {
-                                    "Uploading video... $pct%"
-                                } else {
-                                    "Uploading photo... $pct%"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.testTag("create_post_upload_progress_label")
-                            )
-                        } else {
-                            LinearProgressIndicator(
-                                color = CoralRose,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Text(
-                                text = "Sharing post...",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                    if (step == COMPOSER_CAPTION_STEP) {
+                        Button(
+                            onClick = {
+                                errorMsg = null
+                                step = COMPOSER_EDIT_STEP
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = CoralRose),
+                            enabled = !isPreparingMedia &&
+                                (photoUrls.isNotEmpty() || preparedVideo != null || caption.isNotBlank()),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("composer_next_btn")
+                        ) {
+                            Text("Next")
+                        }
+                    } else {
+                        Button(
+                            onClick = { publishPost() },
+                            colors = ButtonDefaults.buttonColors(containerColor = CoralRose),
+                            enabled = !isPreparingMedia && !isPublishing,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("publish_post_submit_btn")
+                        ) {
+                            if (isPublishing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    color = Color.White,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Text("Share")
+                            }
                         }
                     }
                 }
+            }
+        }
+    }
+}
 
-                if (errorMsg != null) {
-                    Text(
-                        text = errorMsg.orEmpty(),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall
+/** Caption step: author, the picked media, the caption itself and the ways to add more media. */
+@Composable
+private fun ComposerCaptionStep(
+    myProfile: PublicProfile?,
+    photos: List<String>,
+    photoAspects: List<Float>,
+    video: PreparedVideoUpload?,
+    caption: String,
+    onCaptionChange: (String) -> Unit,
+    onPickPhotos: () -> Unit,
+    onPickVideo: () -> Unit,
+    onRemoveVideo: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ProfileAvatarImage(
+                photoDataUrl = myProfile?.photoDataUrl,
+                displayName = myProfile?.displayName ?: "Me",
+                seed = myProfile?.avatarSeed ?: "me",
+                modifier = Modifier.size(46.dp),
+                shape = CircleShape,
+                initialsFontSizeSp = 16
+            )
+            Text(
+                text = myProfile?.displayName ?: "Kindred Member",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        if (photos.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("composer_photo_preview_strip"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(photos.size) { index ->
+                    ComposerPhotoPreview(
+                        dataUrl = photos[index],
+                        aspect = photoAspects.getOrElse(index) { 4f / 5f },
+                        modifier = Modifier.fillParentMaxWidth(if (photos.size == 1) 1f else 0.82f)
                     )
                 }
+            }
+        }
+
+        if (video != null) {
+            ComposerVideoPreview(video = video, onRemove = onRemoveVideo)
+        }
+
+        OutlinedTextField(
+            value = caption,
+            onValueChange = onCaptionChange,
+            placeholder = { Text("Write a caption…") },
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 96.dp)
+                .testTag("composer_caption_input")
+        )
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            OutlinedButton(
+                onClick = onPickPhotos,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("composer_pick_photos_btn")
+            ) {
+                Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, tint = CoralRose)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Add Photos")
+            }
+
+            OutlinedButton(
+                onClick = onPickVideo,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("composer_pick_video_btn")
+            ) {
+                Icon(Icons.Filled.VideoLibrary, contentDescription = null, tint = CoralRose)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Add Video")
+            }
+        }
+    }
+}
+
+/** Editing step: the same preview the export crops and colours, plus the Share action below it. */
+@Composable
+private fun ComposerEditStep(
+    photos: List<String>,
+    settings: List<PhotoEditSettings>,
+    selectedIndex: Int,
+    video: PreparedVideoUpload?,
+    onSelectPhoto: (Int) -> Unit,
+    onSettingsChange: (Int, PhotoEditSettings) -> Unit,
+    onApplyToAll: () -> Unit,
+    onReset: () -> Unit,
+    onRemovePhoto: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        when {
+            photos.isNotEmpty() -> KindredPhotoEditor(
+                photos = photos,
+                settings = settings,
+                selectedIndex = selectedIndex,
+                onSelectPhoto = onSelectPhoto,
+                onSettingsChange = onSettingsChange,
+                onApplyToAll = onApplyToAll,
+                onReset = onReset,
+                onRemovePhoto = onRemovePhoto,
+                modifier = Modifier.testTag("composer_photo_filter_editor")
+            )
+
+            video != null -> {
+                ComposerVideoPreview(video = video, onRemove = null)
+                Text(
+                    text = "Video clips keep their own framing, so there are no photo filters to apply.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            else -> Text(
+                text = "Nothing to edit with a text-only post. Tap Share to publish your caption.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+/** Cropped exactly like the exported JPEG: the same centred crop, at the chosen ratio. */
+@Composable
+private fun ComposerPhotoPreview(
+    dataUrl: String,
+    aspect: Float,
+    modifier: Modifier = Modifier
+) {
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = dataUrl) {
+        value = withContext(Dispatchers.IO) { MediaImageHelper.decodeBase64DataUrl(dataUrl) }
+    }
+    Box(
+        modifier = modifier
+            .aspectRatio(aspect.coerceIn(0.5f, 1.5f))
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF17131B))
+    ) {
+        val bmp = bitmap
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = "Selected photo preview",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            CircularProgressIndicator(
+                color = CoralRose,
+                strokeWidth = 2.dp,
+                modifier = Modifier
+                    .size(24.dp)
+                    .align(Alignment.Center)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ComposerVideoPreview(
+    video: PreparedVideoUpload,
+    onRemove: (() -> Unit)?
+) {
+    Text(
+        text = "Attached Video Clip",
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold
+    )
+    val thumb = remember(video.thumbnailDataUrl) {
+        video.thumbnailDataUrl?.let { MediaImageHelper.decodeBase64DataUrl(it) }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(video.feedAspectRatio)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF14101A))
+    ) {
+        if (thumb != null) {
+            Image(bitmap = thumb, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+        }
+        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(42.dp).align(Alignment.Center))
+        if (onRemove != null) {
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .size(32.dp)
+                    .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+            ) {
+                Icon(Icons.Filled.Close, contentDescription = "Remove video", tint = Color.White, modifier = Modifier.size(18.dp))
             }
         }
     }
