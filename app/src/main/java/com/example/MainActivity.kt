@@ -450,6 +450,8 @@ private fun MainKindredApp(
     var activeMediaPickerMode by remember { mutableStateOf<MediaPickerMode?>(null) }
     var pendingStoryMedia by remember { mutableStateOf<List<KindredMediaItem>>(emptyList()) }
     var pendingPostPhotos by remember { mutableStateOf<List<String>>(emptyList()) }
+    // Crop ratio chosen in the post picker preview; the composer bakes it into each export.
+    var pendingPostAspect by remember { mutableStateOf(4f / 5f) }
     var mediaPickerNotice by remember { mutableStateOf<String?>(null) }
     var pendingPostVideo by remember { mutableStateOf<com.example.util.PreparedVideoUpload?>(null) }
     var isPreparingPickedMedia by remember { mutableStateOf(false) }
@@ -2454,6 +2456,7 @@ private fun MainKindredApp(
                                     myProfile = data.myProfile,
                                     initialPhotos = pendingPostPhotos,
                                     initialVideo = pendingPostVideo,
+                                    initialAspect = pendingPostAspect,
                                     uploadProgress = uploadProgress,
                                     onCreateStoryClick = {
                                         showGlobalCreatePostSheet = false
@@ -2465,6 +2468,7 @@ private fun MainKindredApp(
                                         showGlobalCreatePostSheet = false
                                         pendingPostPhotos = emptyList()
                                         pendingPostVideo = null
+                                        pendingPostAspect = 4f / 5f
                                     },
                                     onPublish = { caption, photoDataUrl, photoUrls, video ->
                                         viewModel.publishFeedPost(caption, photoDataUrl, photoUrls, video) {}
@@ -2527,6 +2531,7 @@ private fun MainKindredApp(
                                     mode = pickerMode,
                                     maxSelection = if (pickerMode == MediaPickerMode.STORY) 1 else 6,
                                     notice = mediaPickerNotice,
+                                    onAspectChosen = { pendingPostAspect = it },
                                     onDismiss = {
                                         activeMediaPickerMode = null
                                         mediaPickerNotice = null

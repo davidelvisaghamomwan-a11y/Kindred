@@ -189,6 +189,8 @@ fun CreatePostComposerSheet(
     myProfile: PublicProfile?,
     initialPhotos: List<String> = emptyList(),
     initialVideo: PreparedVideoUpload? = null,
+    /** Crop framing chosen in the picker; baked into every exported photo before upload. */
+    initialAspect: Float = 4f / 5f,
     uploadProgress: Float? = null,
     onCreateStoryClick: (() -> Unit)? = null,
     onDismiss: () -> Unit,
@@ -201,7 +203,7 @@ fun CreatePostComposerSheet(
     val photoUrls = remember { mutableStateListOf<String>().apply { addAll(initialPhotos) } }
     val photoEditSettings = remember {
         mutableStateListOf<PhotoEditSettings>().apply {
-            repeat(initialPhotos.size.coerceAtMost(6)) { add(PhotoEditSettings()) }
+            repeat(initialPhotos.size.coerceAtMost(6)) { add(PhotoEditSettings(cropAspectRatio = initialAspect)) }
         }
     }
     var selectedPhotoIndex by remember { mutableIntStateOf(0) }
@@ -249,7 +251,7 @@ fun CreatePostComposerSheet(
                         )
                         if (dataUrl != null && dataUrl !in photoUrls) {
                             photoUrls.add(dataUrl)
-                            photoEditSettings.add(PhotoEditSettings())
+                            photoEditSettings.add(PhotoEditSettings(cropAspectRatio = initialAspect))
                             selectedPhotoIndex = photoUrls.lastIndex
                         }
                     }
@@ -278,6 +280,76 @@ fun CreatePostComposerSheet(
                 }.onFailure { err ->
                     errorMsg = err.localizedMessage ?: "Could not process video"
                 }
+            }
+        }
+    }
+
+    // One publish path for the Share button and the Retry button, so a failed upload keeps the
+    // selected photos, their edits and the caption, and can be retried without picking again.
+    fun submit() {
+        if (isPublishing) return
+        val trimmedCaption = caption.trim()
+        if (trimmedCaption.isBlank() && photoUrls.isEmpty() && preparedVideo == null) {
+            errorMsg = "Add a caption or media before posting"
+            return
+        }
+        isPublishing = true
+        errorMsg = null
+        val finalCaption = trimmedCaption
+        val sourcePhotos = photoUrls.toList()
+        val editSettings = photoEditSettings.toList()
+        val vid = preparedVideo
+
+        scope.launch {
+            try {
+                // Bake the preview edits, including the crop framing, into each image before upload.
+                val exportedPhotos = sourcePhotos.mapIndexed { index, source ->
+                    KindredPhotoFilterProcessor.exportJpegDataUrl(
+                        source,
+                        editSettings.getOrElse(index) { PhotoEditSettings(cropAspectRatio = initialAspect) }
+                    ) ?: throw IllegalStateException("Could not export photo ${index + 1}")
+                }
+                val firstPhoto = exportedPhotos.firstOrNull()
+                // The repository removes duplicates between firstPhoto and this list.
+                val multiPhotos = if (exportedPhotos.size > 1) exportedPhotos else emptyList()
+                kotlinx.coroutines.withTimeout(com.example.data.CloudMediaStorageService.UPLOAD_TIMEOUT_MS + 5_000L) {
+                    val pubResult = onPublishWithResult
+                    if (pubResult != null) {
+                        var done = false
+                        pubResult(finalCaption, firstPhoto, multiPhotos, vid) { success, errMsg ->
+                            done = true
+                            isPublishing = false
+                            if (success) {
+                                onDismiss()
+                            } else {
+                                if (vid != null && !vid.localCachedFile.exists()) {
+                                    preparedVideo = null
+                                }
+                                errorMsg = errMsg ?: "Publish failed. Please try again."
+                            }
+                        }
+                        while (!done) { kotlinx.coroutines.delay(100L) }
+                    } else {
+                        onPublish(finalCaption, firstPhoto, multiPhotos, vid)
+                        isPublishing = false
+                        onDismiss()
+                    }
+                }
+            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                android.util.Log.e("CreatePostComposer", "Publish timed out", e)
+                if (vid != null && !vid.localCachedFile.exists()) preparedVideo = null
+                errorMsg = "Publishing timed out. Check network connection."
+                isPublishing = false
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                isPublishing = false
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e("CreatePostComposer", "Publish error", e)
+                if (vid != null && !vid.localCachedFile.exists()) preparedVideo = null
+                errorMsg = e.localizedMessage ?: "Publish failed"
+                isPublishing = false
+            } finally {
+                isPublishing = false
             }
         }
     }
@@ -329,73 +401,7 @@ fun CreatePostComposerSheet(
                         fontWeight = FontWeight.Bold
                     )
                     TextButton(
-                        onClick = {
-                            if (isPublishing) return@TextButton
-                            val trimmedCaption = caption.trim()
-                            if (trimmedCaption.isBlank() && photoUrls.isEmpty() && preparedVideo == null) {
-                                errorMsg = "Add a caption or media before posting"
-                                return@TextButton
-                            }
-                            isPublishing = true
-                            errorMsg = null
-                            val finalCaption = trimmedCaption
-                            val sourcePhotos = photoUrls.toList()
-                            val editSettings = photoEditSettings.toList()
-                            val vid = preparedVideo
-
-                            scope.launch {
-                                try {
-                                    // Bake the preview edits into each selected image before upload.
-                                    val exportedPhotos = sourcePhotos.mapIndexed { index, source ->
-                                        KindredPhotoFilterProcessor.exportJpegDataUrl(
-                                            source,
-                                            editSettings.getOrElse(index) { PhotoEditSettings() }
-                                        ) ?: throw IllegalStateException("Could not export photo ${index + 1}")
-                                    }
-                                    val firstPhoto = exportedPhotos.firstOrNull()
-                                    // The repository removes duplicates between firstPhoto and this list.
-                                    val multiPhotos = if (exportedPhotos.size > 1) exportedPhotos else emptyList()
-                                    kotlinx.coroutines.withTimeout(com.example.data.CloudMediaStorageService.UPLOAD_TIMEOUT_MS + 5_000L) {
-                                        val pubResult = onPublishWithResult
-                                        if (pubResult != null) {
-                                            var done = false
-                                            pubResult(finalCaption, firstPhoto, multiPhotos, vid) { success, errMsg ->
-                                                done = true
-                                                isPublishing = false
-                                                if (success) {
-                                                    onDismiss()
-                                                } else {
-                                                    if (vid != null && !vid.localCachedFile.exists()) {
-                                                        preparedVideo = null
-                                                    }
-                                                    errorMsg = errMsg ?: "Publish failed. Please try again."
-                                                }
-                                            }
-                                            while (!done) { kotlinx.coroutines.delay(100L) }
-                                        } else {
-                                            onPublish(finalCaption, firstPhoto, multiPhotos, vid)
-                                            isPublishing = false
-                                            onDismiss()
-                                        }
-                                    }
-                                } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-                                    android.util.Log.e("CreatePostComposer", "Publish timed out", e)
-                                    if (vid != null && !vid.localCachedFile.exists()) preparedVideo = null
-                                    errorMsg = "Publishing timed out. Check network connection."
-                                    isPublishing = false
-                                } catch (e: kotlinx.coroutines.CancellationException) {
-                                    isPublishing = false
-                                    throw e
-                                } catch (e: Exception) {
-                                    android.util.Log.e("CreatePostComposer", "Publish error", e)
-                                    if (vid != null && !vid.localCachedFile.exists()) preparedVideo = null
-                                    errorMsg = e.localizedMessage ?: "Publish failed"
-                                    isPublishing = false
-                                } finally {
-                                    isPublishing = false
-                                }
-                            }
-                        },
+                        onClick = { submit() },
                         enabled = !isPreparingMedia && !isPublishing && (caption.isNotBlank() || photoUrls.isNotEmpty() || preparedVideo != null),
                         modifier = Modifier.testTag("publish_post_submit_btn")
                     ) {
@@ -556,10 +562,12 @@ fun CreatePostComposerSheet(
                 }
 
                 if (step == COMPOSER_SETTINGS_STEP) {
-                    PostComposerSettingsBody(
+                    PostCaptionStep(
+                        photos = photoUrls.toList(),
+                        aspectRatio = photoEditSettings.getOrNull(selectedPhotoIndex)?.cropAspectRatio
+                            ?: initialAspect,
                         caption = caption,
                         onCaptionChange = { if (it.length <= 1000) caption = it },
-                        thumbnailDataUrl = photoUrls.firstOrNull(),
                         // A composer opened without media still needs a way in, since the
                         // Add Photos control lives on the editing step.
                         onAddMedia = if (photoUrls.isEmpty() && preparedVideo == null) {
@@ -599,7 +607,7 @@ fun CreatePostComposerSheet(
                                 text = if (preparedVideo != null) {
                                     "Uploading video... $pct%"
                                 } else {
-                                    "Uploading photo... $pct%"
+                                    "Uploading ${photoUrls.size} photo${if (photoUrls.size == 1) "" else "s"}... $pct%"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -625,6 +633,14 @@ fun CreatePostComposerSheet(
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall
                     )
+                    // The composer stays open on failure, so the photos, edits and caption survive.
+                    TextButton(
+                        onClick = { submit() },
+                        enabled = !isPublishing && !isPreparingMedia,
+                        modifier = Modifier.testTag("composer_retry_btn")
+                    ) {
+                        Text("Retry", color = CoralRose, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
