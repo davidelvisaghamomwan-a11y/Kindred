@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -179,6 +180,9 @@ fun CreatePostInlineBanner(
     }
 }
 
+private const val COMPOSER_EDIT_STEP = 0
+private const val COMPOSER_SETTINGS_STEP = 1
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreatePostComposerSheet(
@@ -205,6 +209,14 @@ fun CreatePostComposerSheet(
     var isPreparingMedia by remember { mutableStateOf(false) }
     var isPublishing by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    // Photo editing and post settings are separate steps, like the reference flow: edit the
+    // selected photos, tap Next, then caption and share options. Text-only and video-only posts
+    // open straight on the settings step.
+    var step by remember {
+        mutableIntStateOf(
+            if (initialPhotos.isEmpty() && initialVideo == null) COMPOSER_SETTINGS_STEP else COMPOSER_EDIT_STEP
+        )
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -242,6 +254,8 @@ fun CreatePostComposerSheet(
                         }
                     }
                 }
+                // Freshly picked photos go to the editing step, then Next opens the settings.
+                if (photoUrls.isNotEmpty()) step = COMPOSER_EDIT_STEP
                 isPreparingMedia = false
             }
         }
@@ -293,21 +307,34 @@ fun CreatePostComposerSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Filled.Close, contentDescription = "Close")
+                    val canReturnToEditing = step == COMPOSER_SETTINGS_STEP &&
+                        (photoUrls.isNotEmpty() || preparedVideo != null)
+                    IconButton(
+                        onClick = {
+                            if (canReturnToEditing) step = COMPOSER_EDIT_STEP else onDismiss()
+                        }
+                    ) {
+                        if (canReturnToEditing) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back to editing"
+                            )
+                        } else {
+                            Icon(Icons.Filled.Close, contentDescription = "Close")
+                        }
                     }
                     Text(
-                        text = "Create Post",
+                        text = "New Post",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
-                    Button(
+                    TextButton(
                         onClick = {
-                            if (isPublishing) return@Button
+                            if (isPublishing) return@TextButton
                             val trimmedCaption = caption.trim()
                             if (trimmedCaption.isBlank() && photoUrls.isEmpty() && preparedVideo == null) {
                                 errorMsg = "Add a caption or media before posting"
-                                return@Button
+                                return@TextButton
                             }
                             isPublishing = true
                             errorMsg = null
@@ -369,18 +396,18 @@ fun CreatePostComposerSheet(
                                 }
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = CoralRose),
                         enabled = !isPreparingMedia && !isPublishing && (caption.isNotBlank() || photoUrls.isNotEmpty() || preparedVideo != null),
                         modifier = Modifier.testTag("publish_post_submit_btn")
                     ) {
                         if (isPublishing) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = CoralRose, strokeWidth = 2.dp)
                         } else {
-                            Text("Share")
+                            Text("Share", color = CoralRose, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
 
+                if (step == COMPOSER_EDIT_STEP) {
                 // Author Header
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -402,17 +429,6 @@ fun CreatePostComposerSheet(
                         )
                     }
                 }
-
-                // Caption Input
-                OutlinedTextField(
-                    value = caption,
-                    onValueChange = { if (it.length <= 1000) caption = it },
-                    placeholder = { Text("What's on your mind?") },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(130.dp)
-                        .testTag("composer_caption_input")
-                )
 
                 // Loading media
                 if (isPreparingMedia) {
@@ -525,6 +541,37 @@ fun CreatePostComposerSheet(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Add Video")
                     }
+                }
+
+                Button(
+                    onClick = { step = COMPOSER_SETTINGS_STEP },
+                    colors = ButtonDefaults.buttonColors(containerColor = CoralRose),
+                    enabled = !isPreparingMedia && (photoUrls.isNotEmpty() || preparedVideo != null),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("composer_edit_next_btn")
+                ) {
+                    Text("Next")
+                }
+                }
+
+                if (step == COMPOSER_SETTINGS_STEP) {
+                    PostComposerSettingsBody(
+                        caption = caption,
+                        onCaptionChange = { if (it.length <= 1000) caption = it },
+                        thumbnailDataUrl = photoUrls.firstOrNull(),
+                        // A composer opened without media still needs a way in, since the
+                        // Add Photos control lives on the editing step.
+                        onAddMedia = if (photoUrls.isEmpty() && preparedVideo == null) {
+                            {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
+                        } else {
+                            null
+                        }
+                    )
                 }
 
 
