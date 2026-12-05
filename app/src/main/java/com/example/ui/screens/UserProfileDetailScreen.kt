@@ -181,6 +181,7 @@ fun UserProfileDetailScreen(
     onDeleteFeedPostComment: (postId: String, commentId: String) -> Unit = { _, _ -> },
     onToggleCommentLike: (postId: String, commentId: String, currentlyLiked: Boolean) -> Unit = { _, _, _ -> },
     onDeleteFeedPost: (postId: String) -> Unit = {},
+    onToggleProfilePostPin: (postId: String) -> Unit = {},
     resolveFeedPostVideoFile: suspend (FeedPost) -> Result<File> = { Result.failure(IllegalStateException("Unavailable")) },
     onStatusMessage: (String) -> Unit = {}
 ) {
@@ -294,7 +295,13 @@ fun UserProfileDetailScreen(
     }
 
     // Grid items for Tab 0 matching ProfileScreen: newest-first combined Posts & showcase videos.
-    val gridItems = remember(userPosts, visibleVideos, canSeePhotos, canSeeVideos) {
+    val pinnedPostIds = remember(profile.pinnedPostIds) { profile.pinnedPostIds.distinct().take(3) }
+    fun pinSortIndex(entry: ProfileGridEntry): Int {
+        if (entry !is ProfileGridEntry.PostEntry) return Int.MAX_VALUE
+        val id = entry.post.id.ifBlank { entry.post.postId }
+        return pinnedPostIds.indexOf(id).takeIf { it >= 0 } ?: Int.MAX_VALUE
+    }
+    val gridItems = remember(userPosts, visibleVideos, canSeePhotos, canSeeVideos, pinnedPostIds) {
         buildList {
             if (canSeePhotos) {
                 addAll(
@@ -308,11 +315,11 @@ fun UserProfileDetailScreen(
             }
         }
             .distinctBy { it.key }
-            .sortedByDescending { it.sortTimestamp }
+            .sortedWith(compareBy<ProfileGridEntry> { pinSortIndex(it) }.thenByDescending { it.sortTimestamp })
     }
 
     // Grid items for Tab 1 (Reels) sorted newest-first like ProfileScreen.
-    val reelItems = remember(userPosts, userReels, visibleVideos, canSeeVideos) {
+    val reelItems = remember(userPosts, userReels, visibleVideos, canSeeVideos, pinnedPostIds) {
         if (!canSeeVideos) {
             emptyList()
         } else {
@@ -320,12 +327,12 @@ fun UserProfileDetailScreen(
                 visibleVideos.map { ProfileGridEntry.ShowcaseVideoEntry(it) } +
                 userReels.map { ProfileGridEntry.ReelEntry(it) })
                 .distinctBy { it.key }
-                .sortedByDescending { it.sortTimestamp }
+                .sortedWith(compareBy<ProfileGridEntry> { pinSortIndex(it) }.thenByDescending { it.sortTimestamp })
         }
     }
 
     // Grid items for Tab 2 (Photo posts) sorted newest-first.
-    val taggedPhotoItems = remember(userPosts, canSeePhotos) {
+    val taggedPhotoItems = remember(userPosts, canSeePhotos, pinnedPostIds) {
         if (!canSeePhotos) {
             emptyList()
         } else {
@@ -333,7 +340,7 @@ fun UserProfileDetailScreen(
                 .filter { it.mediaType != "VIDEO" }
                 .map { ProfileGridEntry.PostEntry(it) }
                 .distinctBy { it.key }
-                .sortedByDescending { it.sortTimestamp }
+                .sortedWith(compareBy<ProfileGridEntry> { pinSortIndex(it) }.thenByDescending { it.sortTimestamp })
         }
     }
 
@@ -942,6 +949,12 @@ fun UserProfileDetailScreen(
                                             is ProfileGridEntry.ShowcaseVideoEntry -> selectedShowcaseVideo = item.video
                                             is ProfileGridEntry.ReelEntry -> onOpenReelInVideoFeed(item.reel.id)
                                             is ProfileGridEntry.SavedReelEntry -> onOpenReelInVideoFeed(item.reel.id)
+                                        }
+                                    },
+                                    isPinned = item is ProfileGridEntry.PostEntry && (item.post.id.ifBlank { item.post.postId }) in pinnedPostIds,
+                                    onLongClick = {
+                                        if (isOwner && item is ProfileGridEntry.PostEntry) {
+                                            onToggleProfilePostPin(item.post.id.ifBlank { item.post.postId })
                                         }
                                     },
                                     modifier = Modifier

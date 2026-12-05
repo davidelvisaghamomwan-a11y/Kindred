@@ -3713,6 +3713,20 @@ class KindredViewModel(
         }
     }
 
+    fun toggleProfilePostPin(postId: String) {
+        val cleanPostId = postId.trim()
+        if (cleanPostId.isBlank() || currentUserId.isBlank()) return
+        viewModelScope.launch {
+            socialRepo.toggleProfilePostPin(cleanPostId)
+                .onSuccess { isPinned ->
+                    _actionStatusMessage.value = if (isPinned) "Post pinned to your profile" else "Post unpinned from your profile"
+                }
+                .onFailure { error ->
+                    _actionStatusMessage.value = error.localizedMessage ?: "Could not update pinned post"
+                }
+        }
+    }
+
     fun toggleFeedPostLike(postId: String, currentlyLiked: Boolean) {
         val cleanPostId = postId.trim()
         if (cleanPostId.isBlank() || currentUserId.isBlank()) {

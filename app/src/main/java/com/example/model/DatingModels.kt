@@ -68,6 +68,7 @@ data class PublicProfile(
     val verifiedTier: String = "",
     @get:PropertyName("isTestAccount") @field:PropertyName("isTestAccount") val isTestAccount: Boolean = false,
     val testCommunityId: String = "",
+    val pinnedPostIds: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
