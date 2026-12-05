@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -355,11 +356,15 @@ fun CreatePostComposerSheet(
                 .windowInsetsPadding(WindowInsets.safeDrawing),
             color = MaterialTheme.colorScheme.background
         ) {
+            Box(modifier = Modifier.fillMaxSize().imePadding()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .imePadding()
-                    .testTag("create_post_composer_sheet")
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 8.dp, bottom = 120.dp)
+                    .testTag("create_post_composer_sheet"),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // Top action bar: X on the caption step, back arrow while editing. Sharing only
                 // happens from the button under the editing controls.
@@ -396,11 +401,7 @@ fun CreatePostComposerSheet(
                 }
 
                 Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp)
-                        .padding(top = 4.dp, bottom = 8.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     if (isPreparingMedia) {
@@ -465,16 +466,21 @@ fun CreatePostComposerSheet(
                         )
                     }
                 }
+            }
 
-                // Bottom action area: progress, failure, then the single primary action. Only
-                // media needs the editing step, so a caption-only post shares from here.
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .padding(top = 4.dp, bottom = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+            // The single primary action stays pinned over the scrolling content, so a tall photo
+            // cannot push Next or Share below the fold. Only media needs the editing step, so a
+            // caption-only post shares straight from the caption step.
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 8.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                     if (isPublishing) {
                         val hasMediaToUpload = preparedVideo != null || photoUrls.isNotEmpty()
                         val progressFraction = (uploadProgress ?: 0f).coerceIn(0f, 1f)
