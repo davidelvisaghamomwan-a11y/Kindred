@@ -105,7 +105,6 @@ import kotlinx.coroutines.tasks.await
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 sealed interface KindredPushAlert {
@@ -1103,7 +1102,6 @@ class KindredViewModel(
     val feedErrorMessage: StateFlow<String?> = _feedErrorMessage.asStateFlow()
     val hasMoreFeedPosts: StateFlow<Boolean> = socialRepo.hasMoreFeedPosts
     val isLoadingMoreFeedPosts: StateFlow<Boolean> = socialRepo.isLoadingMoreFeedPosts
-    private val isAutoFeedRefreshing = AtomicBoolean(false)
 
     fun loadMoreFeedPosts() {
         if (currentUserId.isBlank()) return
