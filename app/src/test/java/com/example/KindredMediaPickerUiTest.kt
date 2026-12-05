@@ -100,7 +100,8 @@ class KindredMediaPickerUiTest {
         hasAccess: Boolean = true,
         source: FakeMediaSource? = null,
         notice: String? = null,
-        onSelected: (List<KindredMediaItem>) -> Unit = {}
+        onSelected: (List<KindredMediaItem>) -> Unit = {},
+        onAspectChosen: (Float) -> Unit = {}
     ) {
         composeTestRule.setContent {
             MaterialTheme {
@@ -110,6 +111,7 @@ class KindredMediaPickerUiTest {
                     notice = notice,
                     onDismiss = {},
                     onMediaSelected = onSelected,
+                    onAspectChosen = onAspectChosen,
                     onOpenSettings = {},
                     mediaSource = source ?: FakeMediaSource(items),
                     accessChecker = FakeAccessChecker(hasAccess)
@@ -163,6 +165,33 @@ class KindredMediaPickerUiTest {
 
         composeTestRule.onNodeWithTag("media_picker_next").performClick()
         assertEquals(listOf(photo3.id, photo1.id), delivered.map { it.id })
+    }
+
+    @Test
+    fun postMode_previewFramesTheFocusedPhotoWithBadgeAspectToggleAndReorder() {
+        var aspect = 0f
+        setPicker(MediaPickerMode.POST, onAspectChosen = { aspect = it })
+        awaitTag("media_picker_item_1")
+
+        composeTestRule.onNodeWithTag("media_picker_item_1").performClick()
+        composeTestRule.onNodeWithTag("media_picker_item_3").performClick()
+
+        composeTestRule.onNodeWithTag("media_picker_preview").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("media_picker_preview_badge", useUnmergedTree = true)
+            .assertTextEquals("2")
+
+        // The default framing matches the composer's baked crop, then toggles to square.
+        composeTestRule.onNodeWithTag("media_picker_aspect_toggle").assertTextEquals("4:5")
+        composeTestRule.onNodeWithTag("media_picker_aspect_toggle").performClick()
+        composeTestRule.onNodeWithTag("media_picker_aspect_toggle").assertTextEquals("1:1")
+        assertEquals(1f, aspect, 0.0001f)
+
+        // Reorder the focused second photo ahead of the first, keeping it framed.
+        composeTestRule.onNodeWithTag("media_picker_move_earlier").performClick()
+        composeTestRule.onNodeWithTag("media_picker_preview_badge", useUnmergedTree = true)
+            .assertTextEquals("1")
+        composeTestRule.onNodeWithTag("media_picker_badge_3", useUnmergedTree = true).assertTextEquals("1")
+        composeTestRule.onNodeWithTag("media_picker_badge_1", useUnmergedTree = true).assertTextEquals("2")
     }
 
     @Test
@@ -325,7 +354,7 @@ class KindredMediaPickerUiTest {
     }
 
     @Test
-    fun grid_showsCameraTileVideoDurationAndThreeColumnsOfMedia() {
+    fun grid_showsCameraTileVideoDurationAndFourColumnGrid() {
         setPicker(MediaPickerMode.POST)
         awaitTag("media_picker_item_1")
 

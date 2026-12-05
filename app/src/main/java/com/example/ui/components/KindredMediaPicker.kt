@@ -44,6 +44,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -93,6 +95,7 @@ import com.example.data.MediaStoreDeviceMediaSource
 import com.example.model.KindredMediaItem
 import com.example.model.MediaAlbum
 import com.example.model.MediaPickerMode
+import com.example.model.PostAspect
 import com.example.model.KindredMediaType
 import com.example.model.MediaSelectionRejection
 import com.example.model.MediaSelectionState
@@ -146,7 +149,9 @@ fun KindredMediaPicker(
     /** Host-provided message (e.g. "preparation failed, try again") shown above the grid. */
     notice: String? = null,
     mediaSource: DeviceMediaSource? = null,
-    accessChecker: MediaAccessChecker? = null
+    accessChecker: MediaAccessChecker? = null,
+    /** Reports the crop framing chosen in the preview so the host can bake it into the export. */
+    onAspectChosen: ((Float) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -177,6 +182,8 @@ fun KindredMediaPicker(
     var limitNotice by remember { mutableStateOf<String?>(null) }
     var cameraMenuOpen by remember { mutableStateOf(false) }
     var pendingCaptureFile by remember { mutableStateOf<File?>(null) }
+    var previewAspect by remember(mode) { mutableStateOf(PostAspect.DEFAULT) }
+    var previewId by remember(selectedAlbumId) { mutableStateOf<Long?>(null) }
 
     val gridState: LazyGridState = rememberLazyGridState()
 
@@ -376,6 +383,7 @@ fun KindredMediaPicker(
     }
 
     fun handleItemTap(item: KindredMediaItem) {
+        previewId = item.id
         // A Story carries exactly one item, so a tap always continues with that item — including
         // while the Select affordance is active (otherwise Story selection mode would dead-end,
         // because its header shows settings instead of Next).
@@ -437,6 +445,37 @@ fun KindredMediaPicker(
                     ) {
                         Text("Allow full access", color = PickerPrimaryText, fontSize = 12.sp)
                     }
+                }
+            }
+
+            if (mode == MediaPickerMode.POST) {
+                val readyItems = (state as? PickerState.Ready)?.items.orEmpty()
+                val focusedId = previewId ?: selection.activeId
+                val previewItem = readyItems.firstOrNull { it.id == focusedId }
+                    ?: readyItems.firstOrNull { it.id == selection.activeId }
+                    ?: readyItems.firstOrNull()
+                if (previewItem != null) {
+                    val order = selection.orderOf(previewItem.id)
+                    SelectionPreviewCanvas(
+                        item = previewItem,
+                        order = order,
+                        aspect = previewAspect,
+                        onToggleAspect = {
+                            previewAspect = previewAspect.toggled()
+                            onAspectChosen?.invoke(previewAspect.ratio)
+                        },
+                        canReorder = order != null && selection.count > 1,
+                        onMoveEarlier = {
+                            val from = selection.selected.indexOfFirst { it.id == previewItem.id }
+                            if (from > 0) selection = selection.moveSelected(from, from - 1)
+                        },
+                        onMoveLater = {
+                            val from = selection.selected.indexOfFirst { it.id == previewItem.id }
+                            if (from >= 0 && from < selection.selected.lastIndex) {
+                                selection = selection.moveSelected(from, from + 1)
+                            }
+                        }
+                    )
                 }
             }
 
@@ -510,7 +549,7 @@ fun KindredMediaPicker(
                     is PickerState.Ready -> {
                         LazyVerticalGrid(
                                 state = gridState,
-                                columns = GridCells.Fixed(3),
+                                columns = GridCells.Fixed(4),
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(2.dp),
@@ -576,7 +615,7 @@ fun KindredMediaPicker(
 
                                 if (current.items.isEmpty()) {
                                     // The camera tile stays first even when the album is empty.
-                                    item(key = "empty_album", span = { GridItemSpan(3) }) {
+                                    item(key = "empty_album", span = { GridItemSpan(4) }) {
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -646,7 +685,7 @@ fun KindredMediaPicker(
                                 }
 
                                 if (!current.endReached && current.items.isNotEmpty()) {
-                                    item(key = "loading_more", span = { GridItemSpan(3) }) {
+                                    item(key = "loading_more", span = { GridItemSpan(4) }) {
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -1036,6 +1075,127 @@ private fun PickerPermissionState(
         ) {
             Text("Use Android photo picker", color = PickerSecondaryText, fontSize = 13.sp)
         }
+    }
+}
+
+/**
+ * Large framing preview above the grid.
+ *
+ * The image is drawn with [ContentScale.Crop] inside a box locked to [PostAspect.ratio], which
+ * centres the source and trims the overflowing dimension — the exact centred crop
+ * [KindredPhotoFilterProcessor.exportJpegDataUrl] applies, so the framing previewed here is the
+ * framing that gets compressed, uploaded to Cloudflare and referenced in the post document.
+ */
+@Composable
+private fun SelectionPreviewCanvas(
+    item: KindredMediaItem,
+    order: Int?,
+    aspect: PostAspect,
+    onToggleAspect: () -> Unit,
+    canReorder: Boolean,
+    onMoveEarlier: () -> Unit,
+    onMoveLater: () -> Unit
+) {
+    val context = LocalContext.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .testTag("media_picker_preview"),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(aspect.ratio)
+                .clip(RoundedCornerShape(10.dp))
+                .background(PickerTile),
+            contentAlignment = Alignment.Center
+        ) {
+            if (item.isVideo) {
+                VideoThumbnail(context = context, item = item)
+            } else {
+                MediaImageThumbnail(
+                    context = context,
+                    item = item,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            if (order != null) {
+                Text(
+                    text = order.toString(),
+                    color = PickerPrimaryText,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 14.dp)
+                        .testTag("media_picker_preview_badge")
+                )
+            }
+
+            TextButton(
+                onClick = onToggleAspect,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(6.dp)
+                    .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+                    .testTag("media_picker_aspect_toggle")
+            ) {
+                Text(
+                    text = aspect.label,
+                    color = PickerPrimaryText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            if (canReorder) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PreviewOrderButton(
+                        icon = Icons.Filled.KeyboardArrowLeft,
+                        label = "Move earlier",
+                        tag = "media_picker_move_earlier",
+                        onClick = onMoveEarlier
+                    )
+                    PreviewOrderButton(
+                        icon = Icons.Filled.KeyboardArrowRight,
+                        label = "Move later",
+                        tag = "media_picker_move_later",
+                        onClick = onMoveLater
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewOrderButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tag: String,
+    onClick: () -> Unit
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier
+            .size(30.dp)
+            .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+            .testTag(tag)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = PickerPrimaryText,
+            modifier = Modifier.size(18.dp)
+        )
     }
 }
 
