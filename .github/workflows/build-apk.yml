@@ -1,15 +1,123 @@
 name: Build Kindred APK
 
+# One pipeline per push. `verify` compiles the debug APK and runs the unit tests; `build-apk`
+# only starts after it passes, so a failing test can no longer publish an APK. The debug APK is
+# built once, in `verify`, and handed to the release as an artifact instead of being rebuilt.
 on:
   push:
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
+  verify:
+    name: Assemble debug APK & run unit tests
+    runs-on: ubuntu-latest
+    # Superseded checks are cancelled quickly, but a run that already reached the release job is
+    # never cancelled mid-publish.
+    concurrency:
+      group: kindred-verify-${{ github.ref }}
+      cancel-in-progress: true
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Accept Android SDK licenses and install SDK 36.1
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          if [ -d "$SDK_DIR" ] && [ ! -w "$SDK_DIR" ]; then
+            sudo chown -R "$(id -u):$(id -g)" "$SDK_DIR"
+          fi
+          SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --update || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-36.1" "build-tools;36.0.0"
+
+      - name: Prepare debug keystore and build fallbacks
+        run: |
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          # The release signing config points at this file even when only the debug variant is
+          # assembled, so keep a stand-in so configuration never trips over a missing keystore.
+          if [ ! -f my-upload-key.jks ]; then
+            keytool -importkeystore \
+              -srckeystore debug.keystore -srcstorepass android -srcalias androiddebugkey -srckeypass android \
+              -destkeystore my-upload-key.jks -deststorepass android -destalias upload -destkeypass android -noprompt
+          fi
+
+          # Without app/google-services.json the plugin only warns, but code that reads
+          # R.string.default_web_client_id still needs the resource to compile.
+          if [ ! -f app/google-services.json ]; then
+            echo "::warning::app/google-services.json is missing. Using the CI fallback for R.string.default_web_client_id."
+            mkdir -p app/src/debug/res/values app/src/release/res/values
+            for target_dir in app/src/debug/res/values app/src/release/res/values; do
+              printf '%s\n' \
+                '<?xml version="1.0" encoding="utf-8"?>' \
+                '<resources>' \
+                '    <string name="default_web_client_id" translatable="false"></string>' \
+                '</resources>' > "$target_dir/ci_google_services_fallback.xml"
+            done
+          fi
+
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          fi
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Assemble debug APK and run unit tests
+        run: >
+          gradle :app:assembleDebug :app:testDebugUnitTest
+          --no-daemon --no-configuration-cache
+          --console=plain --stacktrace
+
+      - name: Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kindred-unit-test-reports
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
+
+      - name: Upload debug APK for the release job
+        uses: actions/upload-artifact@v4
+        with:
+          name: kindred-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
   build-apk:
-    name: Assemble Release & Debug APK
+    name: Assemble & publish release APK
+    needs: verify
+    # Release publishing needs write access and the release secrets, which pull requests do not
+    # get: on a pull request only the verify gate runs, which is what CI needs to catch breakage.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
 
     steps:
@@ -99,15 +207,19 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Build Release & Debug APKs
+      - name: Assemble release APK
         run: >
-          gradle :app:assembleRelease :app:assembleDebug
+          gradle :app:assembleRelease
           --no-daemon --no-configuration-cache
-          -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
-          -Dorg.gradle.workers.max=2
           --console=plain --stacktrace
           -PKINDRED_GITHUB_REPO="${{ github.repository }}"
           -PKINDRED_BUILD_NUMBER="${{ github.run_number }}"
+
+      - name: Download the debug APK from the verify job
+        uses: actions/download-artifact@v4
+        with:
+          name: kindred-debug-apk
+          path: artifacts
 
       - name: Upload APK build artifacts
         uses: actions/upload-artifact@v4
@@ -115,7 +227,7 @@ jobs:
           name: kindred-apks
           path: |
             app/build/outputs/apk/release/app-release.apk
-            app/build/outputs/apk/debug/app-debug.apk
+            artifacts/app-debug.apk
           if-no-files-found: error
 
       - name: Publish Direct APK Release
@@ -125,26 +237,8 @@ jobs:
         run: |
           TAG="build-${{ github.run_number }}"
           cp app/build/outputs/apk/release/app-release.apk kindred-release.apk
-          cp app/build/outputs/apk/debug/app-debug.apk kindred-debug.apk
+          cp artifacts/app-debug.apk kindred-debug.apk
           gh release create "$TAG" kindred-release.apk kindred-debug.apk \
             --latest \
             --title "Kindred APK #${{ github.run_number }}" \
             --notes "Consistently signed release APK (kindred-release.apk) and debug APK for Kindred Build #${{ github.run_number }}."
-
-      - name: Run unit tests
-        run: >
-          gradle :app:testDebugUnitTest
-          --no-daemon --no-configuration-cache
-          -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
-          -Dorg.gradle.workers.max=2
-          --console=plain --stacktrace
-
-      - name: Upload unit test reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: kindred-unit-test-reports
-          path: |
-            app/build/reports/tests/testDebugUnitTest/
-            app/build/test-results/testDebugUnitTest/
-          if-no-files-found: warn
