@@ -347,7 +347,10 @@ fun CreatePostComposerSheet(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        // Back press and outside taps must not drop work in flight: the caption, the picked
+        // photos and the baked edits only live in this composition. The close button is blocked
+        // for the same reason.
+        onDismissRequest = { if (!isPublishing && !isPreparingMedia) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
@@ -376,7 +379,7 @@ fun CreatePostComposerSheet(
                 ) {
                     IconButton(
                         onClick = {
-                            if (isPublishing) return@IconButton
+                            if (isPublishing || isPreparingMedia) return@IconButton
                             if (step == COMPOSER_EDIT_STEP) step = COMPOSER_CAPTION_STEP else onDismiss()
                         }
                     ) {
