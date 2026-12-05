@@ -13,6 +13,10 @@ service cloud.firestore {
 
     function isAdmin() {
       return isSignedIn() && (
+        // Optional custom-claim fast path. When the claim is present these exists() lookups are
+        // skipped, and rule document lookups are billed as reads. Behaviour is unchanged for
+        // accounts without the claim.
+        request.auth.token.get('admin', false) == true ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
         exists(/databases/$(database)/documents/moderators/$(request.auth.uid)) ||
         (
