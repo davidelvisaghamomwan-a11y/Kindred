@@ -411,3 +411,17 @@ Total reconstructed: 57 chunks / 30,544,481 bytes. The live `posts.payload` reco
 - Current R2 inventory: 72 public objects and 1 private object. No public object in the current inventory is marked `visibility=private`.
 - A live D1 scan found no inline Base64 data URLs in `public_profiles`, `posts`, `comments`, `follows`, `friend_requests`, `messages`, `calls`, `verifications`, or `private_users`. Three message rows remain flagged `mediaMigrationPending`; one is an unsent video message whose eight chunks remain archived, and the other message media still requires recipient-safe private R2 references.
 - The 290 call audio chunks remain archived. They must be transferred with a participant-safe private-object design and sequence/byte verification before they can be marked migrated.
+
+
+### Call audio, message media, and source-document ledger (2026-12-06)
+
+- Reassembled no audio streams into a single opaque file: the 290 call-audio chunks were preserved individually and uploaded to private R2 in sequence-aware keys. Each chunk has two owner-scoped copies, one for each call participant, so the existing owner-based private URL signing does not expose the media publicly or require shared custom metadata.
+- Added `call_audio_chunks` with 580 D1 references (290 source chunks × 2 participants). Each row records call, match, sender, participant, sequence, sample rate, object key, byte size and SHA-256. All 290 sender-owned source copies were downloaded and SHA-256 verified; the R2 inventory confirms all 293 distinct private chat-media objects (290 call chunks + 3 message attachments) have two same-size, same-ETag participant copies.
+- Migrated 3 active message attachments (one audio/mp4 and two photos) into private R2, with 6 participant-scoped object copies and 6 `message_media` D1 references. Their live message payloads now carry participant-specific storage paths and have `mediaMigrationPending=false`.
+- One message's eight archived media chunks belong to a message explicitly marked unsent. They were not restored to live media; the live message records `mediaDiscardedAsUnsent=true`. The original chunk records remain in the archive for audit/rollback.
+- Added the operational tables `dismissed_activity` (31), `test_activity_logs` (270), `test_deletion_jobs` (11), and `test_media_assets` (4). All four test-media object keys were independently found in the public R2 bucket.
+- Added `firestore_import_ledger` and reconciled all 890 archived source documents: 533 `IMPORTED`, 347 `IMPORTED_MEDIA`, 8 `DISCARDED_UNSENT`, 2 `REJECTED`, and zero `PENDING`/ `PENDING_MEDIA`. The two rejected records are the unresolved presence UID `qOy3WHLMHGfCHkIsqawX1yRubFl1` and a profile view targeting the missing system UID `kindred_sponsor_uid`; neither identity was fabricated.
+- Android CI run [47646647023](https://github.com/davidelvisaghamomwan-a11y/Kindred/actions/runs/47646647023) completed successfully: Release and Debug APK builds, unit tests, and test-report upload all passed. Release publishing was skipped on the migration branch.
+- Current R2 inventory after these operations: 72 public objects, 587 private objects, and zero public objects marked private.
+
+The raw `firestore_document_archive` remains intact (890 documents) as the rollback/audit source. Do not delete it until the app's D1/R2 read/write cutover, reference parity, private-media authorization, production deployment, and rollback observation window have all passed.
