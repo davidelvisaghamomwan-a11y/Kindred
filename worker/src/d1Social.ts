@@ -9,10 +9,12 @@ async function auth(request: Request, env: Env, deps: AuthDeps): Promise<Verifie
  if (!env.FIREBASE_PROJECT_ID?.trim()) throw new HttpError(500,"SERVER_MISCONFIGURED","Firebase project is not configured.");
  return verifyFirebaseIdToken(extractBearerToken(request),{projectId:env.FIREBASE_PROJECT_ID,nowSec:deps.nowSec,fetcher:deps.fetcher,overrideKeyByKid:deps.overrideKeyByKid});
 }
-function allowed(level: unknown, follower: boolean, friend: boolean): boolean {
- const v=typeof level==="string"?level:"EVERYONE";
- if(v==="EVERYONE") return true; if(v==="FOLLOWERS_ONLY") return follower;
- if(v==="FRIENDS_ONLY"||v==="MATCHES_AND_FRIENDS") return friend; return false;
+function allowed(level: unknown, follower: boolean, friend: boolean, match: boolean): boolean {
+ const v=typeof level==="string"?level.toUpperCase():"EVERYONE";
+ if(v==="EVERYONE") return true;
+ if(v==="FOLLOWERS_ONLY" || v==="FRIENDS_ONLY") return follower || friend;
+ if(v==="MATCHES_AND_FRIENDS") return follower || friend || match;
+ return false;
 }
 export async function handleD1ProfileRequest(request: Request, env: Env, deps: AuthDeps): Promise<Response> {
  if(!env.DB) throw new HttpError(503,"D1_NOT_CONFIGURED","D1 database binding DB is not available.");
@@ -41,13 +43,16 @@ export async function handleD1ProfileRequest(request: Request, env: Env, deps: A
  if(!row||row.suspended===1) throw new HttpError(404,"NOT_FOUND","Profile not found.");
  const follower=await env.DB.prepare("SELECT 1 FROM follows WHERE follower_uid=? AND following_uid=?").bind(user.uid,target).first();
  const friend=await env.DB.prepare("SELECT 1 FROM friendships WHERE (user_a=? AND user_b=?) OR (user_a=? AND user_b=?)").bind(user.uid,target,target,user.uid).first();
- const owner=user.uid===target, isFollower=Boolean(follower)||owner, isFriend=Boolean(friend)||owner;
- if(!owner&&row.discoverable===0&&!isFollower) throw new HttpError(404,"NOT_FOUND","Profile not found.");
+ const match=await env.DB.prepare("SELECT 1 FROM match_participants a JOIN match_participants b ON a.match_id=b.match_id WHERE a.user_uid=? AND b.user_uid=? LIMIT 1").bind(user.uid,target).first();
+ const owner=user.uid===target, isFollower=Boolean(follower)||owner, isFriend=Boolean(friend)||owner, isMatch=Boolean(match)||owner;
+ const privateAccount = row.photos_visibility !== "EVERYONE" && row.videos_visibility !== "EVERYONE" && row.info_visibility !== "EVERYONE";
+ if(!owner && privateAccount && !isFollower) throw new HttpError(404,"NOT_FOUND","Profile not found.");
+ if(!owner && row.discoverable===0 && !isFollower) throw new HttpError(404,"NOT_FOUND","Profile not found.");
  let profile:Record<string,unknown>; try { profile=JSON.parse(String(row.payload??"{}")); } catch { throw new HttpError(500,"PROFILE_DATA_INVALID","Stored profile data is invalid."); }
  if(!owner) {
-  if(!allowed(row.info_visibility,isFollower,isFriend)) for(const k of ["bio","age","dateOfBirth","gender","cityLabel","country","interests","pronouns","pageInfo","category"]) delete profile[k];
-  if(!allowed(row.photos_visibility,isFollower,isFriend)) for(const k of ["photoDataUrl","photoStoragePath","profilePhotos","photoStoragePaths"]) delete profile[k];
-  if(!allowed(row.videos_visibility,isFollower,isFriend)) profile.videos=[];
+  if(!allowed(row.info_visibility,isFollower,isFriend,isMatch)) for(const k of ["bio","age","dateOfBirth","gender","cityLabel","country","interests","pronouns","pageInfo","category"]) delete profile[k];
+  if(!allowed(row.photos_visibility,isFollower,isFriend,isMatch)) for(const k of ["photoDataUrl","photoStoragePath","profilePhotos","photoStoragePaths"]) delete profile[k];
+  if(!allowed(row.videos_visibility,isFollower,isFriend,isMatch)) profile.videos=[];
   for(const k of ["exactLatitude","exactLongitude","email","privateUser","password","authToken"]) delete profile[k];
  }
  return reply({ok:true,uid:target,profile,access:{isOwner:owner,isFollower,isFriend}});
