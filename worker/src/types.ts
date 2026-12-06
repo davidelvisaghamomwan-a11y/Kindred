@@ -45,7 +45,7 @@ export interface KVNamespaceLike {
 }
 
 export interface Env {
-  DB: D1Database;
+  DB?: D1Database;
   KINDRED_PUBLIC: R2BucketLike;
   KINDRED_PRIVATE?: R2BucketLike;
   FEED_KV?: KVNamespaceLike;
