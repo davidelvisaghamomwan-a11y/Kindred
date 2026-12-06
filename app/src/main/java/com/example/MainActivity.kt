@@ -2699,9 +2699,6 @@ private fun MainKindredApp(
                 androidx.compose.material3.Button(
                     onClick = {
                         KindredNotificationHelper.cancelAppUpdateNotification(context)
-                        release.apkDownloadUrl?.let { downloadUrl ->
-                            AppUpdateChecker.downloadUpdate(context, downloadUrl, release.title)
-                        }
                         val downloadId = release.apkDownloadUrl?.let { downloadUrl ->
                             AppUpdateChecker.downloadUpdate(context, downloadUrl, release.title)
                         }
