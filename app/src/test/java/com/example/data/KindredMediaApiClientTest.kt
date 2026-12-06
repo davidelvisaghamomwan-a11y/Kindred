@@ -1025,4 +1025,34 @@ class KindredMediaApiClientTest {
         assertEquals(2, index.get())
     }
 
+
+    @Test
+    fun d1StoryClientUsesAuthenticatedLifecycleRoutes() = runTest {
+        val expected = listOf(
+            "GET" to "/v1/stories?authorUid=user%2Fone",
+            "POST" to "/v1/stories",
+            "POST" to "/v1/stories/story-1/view",
+            "PUT" to "/v1/stories/story-1/like",
+            "DELETE" to "/v1/stories/story-1"
+        )
+        val index = AtomicInteger(0)
+        server.responder = { req ->
+            val route = expected[index.getAndIncrement()]
+            assertEquals(route.first, req.method)
+            assertEquals(route.second, req.path)
+            assertEquals("Bearer story-token", req.headers["authorization"])
+            TestHttpResponse(status = if (req.method == "POST" && req.path == "/v1/stories") 201 else 200, body = """{"ok":true}""")
+        }
+        val client = KindredMediaApiClient(
+            baseUrlProvider = { server.baseUrl },
+            idTokenProvider = { "story-token" }
+        )
+        assertTrue(client.fetchD1Stories(authorUid = "user/one").isSuccess)
+        assertTrue(client.createD1Story(org.json.JSONObject().put("mediaType", "PHOTO")).isSuccess)
+        assertTrue(client.markD1StoryViewed("story-1").isSuccess)
+        assertTrue(client.setD1StoryLike("story-1", true).isSuccess)
+        assertTrue(client.deleteD1Story("story-1").isSuccess)
+        assertEquals(5, index.get())
+    }
+
 }
