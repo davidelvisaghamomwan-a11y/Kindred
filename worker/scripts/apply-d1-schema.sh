@@ -57,6 +57,6 @@ done
 
 echo "Checking that expected core tables now exist..."
 npx wrangler d1 execute "$DATABASE_NAME" --remote --command \
-  "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('users','public_profiles','follows','posts','comments','stories','matches','messages','moderators','reports') ORDER BY name;" --config="$WRANGLER_CONFIG"
+  "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('users','public_profiles','follows','posts','comments','stories','matches','messages','moderators','reports','wallet_accounts','gift_transfers','wallet_transactions','gift_withdrawals') ORDER BY name;" --config="$WRANGLER_CONFIG"
 
 echo "All schema migrations completed. Review the table list above before any data import."
