@@ -40,6 +40,8 @@ internal fun parseD1FeedPostsPayload(
             }
             val mediaUrls = storagePaths.map(::publicUrl)
             val thumbnailPath = obj.optString("thumbnailStoragePath").takeIf { it.isNotBlank() }
+            val rawAuthorPhoto = obj.optString("authorPhoto").takeIf { it.isNotBlank() }
+            val authorPhoto = rawAuthorPhoto?.let { if (it.startsWith("http://", true) || it.startsWith("https://", true)) it else publicUrl(it) }
             val createdAt = runCatching { Timestamp(Date.from(Instant.parse(obj.optString("createdAt")))) }.getOrNull()
             add(
                 FeedPost(
@@ -48,7 +50,7 @@ internal fun parseD1FeedPostsPayload(
                     userId = obj.optString("userId"),
                     authorId = obj.optString("authorId", obj.optString("userId")),
                     authorName = obj.optString("authorName"),
-                    authorPhoto = obj.optString("authorPhoto").takeIf { it.isNotBlank() },
+                    authorPhoto = authorPhoto,
                     authorCountry = obj.optString("authorCountry").takeIf { it.isNotBlank() },
                     authorCity = obj.optString("authorCity").takeIf { it.isNotBlank() },
                     caption = obj.optString("caption"),
@@ -92,13 +94,15 @@ internal fun parseD1ReelsPayload(
                 return KindredMediaConfig.buildEndpoint(workerBaseUrl, "/media/public/$encoded")
             }
             val thumbnailPath = obj.optString("thumbnailStoragePath").takeIf { it.isNotBlank() }
+            val rawAuthorPhoto = obj.optString("authorPhoto").takeIf { it.isNotBlank() }
+            val authorPhoto = rawAuthorPhoto?.let { if (it.startsWith("http://", true) || it.startsWith("https://", true)) it else publicUrl(it) }
             val createdAt = runCatching { Timestamp(Date.from(Instant.parse(obj.optString("createdAt")))) }.getOrNull()
             add(
                 VideoPost(
                     id = id,
                     userId = obj.optString("userId"),
                     authorName = obj.optString("authorName"),
-                    authorPhoto = obj.optString("authorPhoto").takeIf { it.isNotBlank() },
+                    authorPhoto = authorPhoto,
                     authorCountry = obj.optString("authorCountry").takeIf { it.isNotBlank() },
                     caption = obj.optString("caption"),
                     mediaStoragePath = mediaPath,
