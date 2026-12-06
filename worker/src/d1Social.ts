@@ -9,7 +9,7 @@ async function auth(request: Request, env: Env, deps: AuthDeps): Promise<Verifie
  if (!env.FIREBASE_PROJECT_ID?.trim()) throw new HttpError(500,"SERVER_MISCONFIGURED","Firebase project is not configured.");
  return verifyFirebaseIdToken(extractBearerToken(request),{projectId:env.FIREBASE_PROJECT_ID,nowSec:deps.nowSec?.(),fetcher:deps.fetcher,overrideKeyByKid:deps.overrideKeyByKid});
 }
-function allowed(level: unknown, follower: boolean, friend: boolean, match: boolean): boolean {
+export function profileVisibilityAllowed(level: unknown, follower: boolean, friend: boolean, match: boolean): boolean {
  const v=typeof level==="string"?level.toUpperCase():"EVERYONE";
  if(v==="EVERYONE") return true;
  if(v==="FOLLOWERS_ONLY") return follower;
@@ -71,9 +71,9 @@ export async function handleD1ProfileRequest(request: Request, env: Env, deps: A
  if(!owner && row.discoverable===0 && !isFollower) throw new HttpError(404,"NOT_FOUND","Profile not found.");
  let profile:Record<string,unknown>; try { profile=JSON.parse(String(row.payload??"{}")); } catch { throw new HttpError(500,"PROFILE_DATA_INVALID","Stored profile data is invalid."); }
  if(!owner) {
-  if(!allowed(row.info_visibility,isFollower,isFriend,isMatch)) for(const k of ["bio","age","dateOfBirth","gender","cityLabel","country","interests","pronouns","pageInfo","category"]) delete profile[k];
-  if(!allowed(row.photos_visibility,isFollower,isFriend,isMatch)) for(const k of ["photoDataUrl","photoStoragePath","profilePhotos","photoStoragePaths"]) delete profile[k];
-  if(!allowed(row.videos_visibility,isFollower,isFriend,isMatch)) profile.videos=[];
+  if(!profileVisibilityAllowed(row.info_visibility,isFollower,isFriend,isMatch)) for(const k of ["bio","age","dateOfBirth","gender","cityLabel","country","interests","pronouns","pageInfo","category"]) delete profile[k];
+  if(!profileVisibilityAllowed(row.photos_visibility,isFollower,isFriend,isMatch)) for(const k of ["photoDataUrl","photoStoragePath","profilePhotos","photoStoragePaths"]) delete profile[k];
+  if(!profileVisibilityAllowed(row.videos_visibility,isFollower,isFriend,isMatch)) profile.videos=[];
   for(const k of ["exactLatitude","exactLongitude","email","privateUser","password","authToken"]) delete profile[k];
  }
  return reply({ok:true,uid:target,profile,access:{isOwner:owner,isFollower,isFriend}});
