@@ -17,7 +17,7 @@ function parse(value:unknown):Record<string,unknown>{
   if(typeof value!=="string") return {};
   try { const data=JSON.parse(value); return data&&typeof data==="object"&&!Array.isArray(data)?data:{}; } catch { return {}; }
 }
-function validStoryKey(uid:string,value:unknown):value is string {
+export function isValidD1HighlightStoryKey(uid:string,value:unknown):value is string {
   return typeof value==="string" && value.length<=1024 && value.startsWith(`users/${uid}/stories/`) &&
     !value.includes("..") && !value.includes("//") && !value.includes("\\") &&
     value.split("/").every(part=>/^[A-Za-z0-9._-]+$/.test(part)&&part!=="."&&part!=="..");
@@ -28,7 +28,7 @@ function sanitizeStoryItems(uid:string,value:unknown):Record<string,unknown>[] {
   return value.map((item)=>{
     if(!item||typeof item!=="object"||Array.isArray(item)) throw new HttpError(400,"INVALID_STORY_ITEMS","Invalid story item.");
     const source=item as Record<string,unknown>;
-    if(source.userId!==uid || !validStoryKey(uid,source.mediaStoragePath)) throw new HttpError(400,"INVALID_STORY_ITEMS","Highlight story items must belong to this profile and reference its R2 stories folder.");
+    if(source.userId!==uid || !isValidD1HighlightStoryKey(uid,source.mediaStoragePath)) throw new HttpError(400,"INVALID_STORY_ITEMS","Highlight story items must belong to this profile and reference its R2 stories folder.");
     if(source.thumbnailStoragePath!=null&&!validStoryKey(uid,source.thumbnailStoragePath)) throw new HttpError(400,"INVALID_STORY_ITEMS","Invalid highlight thumbnail reference.");
     if(Object.values(source).some(v=>typeof v==="string"&&/^data:[^,]*;base64,/i.test(v))) throw new HttpError(413,"INLINE_MEDIA_NOT_ALLOWED","Highlight media must remain in R2.");
     return {
