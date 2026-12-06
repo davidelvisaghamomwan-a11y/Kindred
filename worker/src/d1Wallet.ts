@@ -126,8 +126,8 @@ export async function handleD1WalletRequest(request: Request, env: Env, deps: Wa
         .bind(amount, amount, now, user.uid, amount),
       db.prepare("INSERT INTO gift_withdrawals(id,user_uid,amount_coins,status,created_at,updated_at) SELECT ?,?,?,'PENDING_REVIEW',?,? WHERE changes()=1")
         .bind(requestId, user.uid, amount, now, now),
-      db.prepare("INSERT INTO wallet_transactions(id,owner_uid,entry_type,coin_delta,gift_delta,counterparty_uid,message,created_at,reference_id) SELECT ?,?,'WITHDRAWAL_REQUESTED',0,?,?,NULL,?,?,? WHERE EXISTS(SELECT 1 FROM gift_withdrawals WHERE id=?)")
-        .bind(requestId + "_W", user.uid, -amount, 0, now, requestId, requestId),
+      db.prepare("INSERT INTO wallet_transactions(id,owner_uid,entry_type,coin_delta,gift_delta,counterparty_uid,message,created_at,reference_id) SELECT ?,?,'WITHDRAWAL_REQUESTED',0,?,NULL,NULL,?,?,? WHERE EXISTS(SELECT 1 FROM gift_withdrawals WHERE id=?)")
+        .bind(requestId + "_W", user.uid, -amount, now, requestId, requestId),
     ]);
     const withdrawal = await db.prepare("SELECT id,status FROM gift_withdrawals WHERE id=?").bind(requestId).first<{id:string;status:string}>();
     if (!withdrawal) throw new HttpError(409, "INSUFFICIENT_GIFT_BALANCE", "Your available gift balance is not enough for this withdrawal.");
