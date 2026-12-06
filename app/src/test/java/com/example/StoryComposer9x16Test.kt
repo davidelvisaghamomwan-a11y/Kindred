@@ -252,7 +252,7 @@ class StoryComposer9x16Test {
             composeTestRule.onAllNodesWithTag("story_close_friends_button").fetchSemanticsNodes().isNotEmpty()
         }
         composeTestRule.onNodeWithTag("story_publish_your_story").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("story_close_friends_button").performClick()
+        composeTestRule.onNodeWithTag("story_close_friends_button").performScrollTo().performClick()
 
         composeTestRule.waitUntil(5_000) {
             composeTestRule.onAllNodesWithTag("story_audience_sheet").fetchSemanticsNodes().isNotEmpty()
