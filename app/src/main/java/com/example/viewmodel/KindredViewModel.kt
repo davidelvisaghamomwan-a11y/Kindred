@@ -4056,34 +4056,6 @@ class KindredViewModel(
         }
     }
 
-    fun activateBlueTickSubscription(
-        plan: BlueTickPlan,
-        priceDisplay: String,
-        purchaseToken: String,
-        orderId: String,
-        onDone: (Boolean, String?) -> Unit = { _, _ -> }
-    ) {
-        viewModelScope.launch {
-            _isBusy.value = true
-            val res = socialRepo.activateBlueTickSubscription(
-                userId = currentUserId,
-                plan = plan,
-                priceDisplay = priceDisplay,
-                purchaseToken = purchaseToken,
-                orderId = orderId
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _actionStatusMessage.value = "Blue Tick verification request submitted."
-                onDone(true, null)
-            }.onFailure { err ->
-                val msg = err.localizedMessage ?: "Could not activate Blue Tick verification"
-                _actionStatusMessage.value = msg
-                onDone(false, msg)
-            }
-        }
-    }
-
     fun adminSetUserVerification(
         targetUserId: String,
         verified: Boolean,
