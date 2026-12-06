@@ -976,6 +976,5 @@ data class ProfileVerificationRecord(
     val isFullyVerified: Boolean
         get() = verificationStatus == "VERIFIED" &&
             phoneVerified &&
-            selfieCaptured &&
-            paymentStatus == "ACTIVE"
+            selfieCaptured
 }
