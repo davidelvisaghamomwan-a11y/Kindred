@@ -114,6 +114,7 @@ import coil.request.ImageRequest
 import com.example.auth.GoogleAuthHelper
 import com.example.model.FeedComment
 import com.example.model.FeedPost
+import com.example.model.GiftWalletUiState
 import com.example.model.ProfileVideoItem
 import com.example.model.PublicProfile
 import com.example.model.StoryHighlight
@@ -122,6 +123,8 @@ import com.example.model.VideoPost
 import com.example.ui.components.CreateHighlightDialog
 import com.example.ui.components.HighlightViewerDialog
 import com.example.ui.components.ProfileAvatarImage
+import com.example.ui.components.GiftBalanceCard
+import com.example.ui.components.GiftWalletDialog
 import com.example.ui.components.ProfilePostStreamDialog
 import com.example.ui.components.ShowcaseVideoPlayerDialog
 import com.example.ui.components.StoryHighlightsSection
@@ -170,6 +173,9 @@ fun ProfileScreen(
     userEmail: String?,
     defaultDisplayName: String?,
     myProfile: PublicProfile?,
+    giftWallet: GiftWalletUiState = GiftWalletUiState(),
+    onRefreshGiftWallet: () -> Unit = {},
+    onRequestGiftWithdrawal: (Long) -> Unit = {},
     myPosts: List<FeedPost> = emptyList(),
     savedPosts: List<FeedPost> = emptyList(),
     savedReels: List<VideoPost> = emptyList(),
@@ -221,6 +227,15 @@ fun ProfileScreen(
     onStatusMessage: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
+    var showGiftWalletDialog by remember { mutableStateOf(false) }
+    if (showGiftWalletDialog) {
+        GiftWalletDialog(
+            wallet = giftWallet,
+            onDismiss = { showGiftWalletDialog = false },
+            onRequestWithdrawal = onRequestGiftWithdrawal,
+            onRefresh = onRefreshGiftWallet
+        )
+    }
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { runCatching { CredentialManager.create(context) }.getOrNull() }
 
@@ -702,6 +717,15 @@ fun ProfileScreen(
                             modifier = Modifier.testTag("profile_link_text")
                         )
                     }
+
+                    GiftBalanceCard(
+                        wallet = giftWallet,
+                        onClick = {
+                            onRefreshGiftWallet()
+                            showGiftWalletDialog = true
+                        },
+                        modifier = Modifier.padding(top = 9.dp).testTag("profile_gift_balance_card")
+                    )
                 }
             }
 
