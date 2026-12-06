@@ -27,6 +27,21 @@ export function isD1StoryStorageKey(uid: string, value: unknown): value is strin
 export function d1StoryIsActive(expiresAtMs: unknown, nowMs: number): boolean {
   return typeof expiresAtMs === "number" && Number.isFinite(expiresAtMs) && expiresAtMs > nowMs;
 }
+export async function getD1HighlightedStoryMediaKeys(db: D1Database, ownerUid: string): Promise<Set<string>> {
+  const rows = await db.prepare("SELECT payload FROM story_highlights WHERE owner_uid=?").bind(ownerUid).all<{payload:string}>();
+  const keys = new Set<string>();
+  for (const row of rows.results) {
+    const highlight = parse(row.payload);
+    if (!Array.isArray(highlight.storyItems)) continue;
+    for (const item of highlight.storyItems) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const story = item as Record<string,unknown>;
+      if (isD1StoryStorageKey(ownerUid,story.mediaStoragePath)) keys.add(story.mediaStoragePath);
+      if (isD1StoryStorageKey(ownerUid,story.thumbnailStoragePath)) keys.add(story.thumbnailStoragePath);
+    }
+  }
+  return keys;
+}
 async function authenticate(request: Request, env: Env, deps: StoryDeps): Promise<VerifiedFirebaseUser> {
   if (!env.FIREBASE_PROJECT_ID?.trim()) throw new HttpError(500, "SERVER_MISCONFIGURED", "Firebase project is not configured.");
   return verifyFirebaseIdToken(extractBearerToken(request), {
@@ -149,8 +164,10 @@ export async function handleD1StoryRequest(request: Request, env: Env, deps: Sto
     if (story.author_uid!==user.uid && !staff) throw new HttpError(403,"FORBIDDEN","Only the story owner or authorised staff can delete this story.");
     const payload = parse(story.payload);
     const keys = [payload.mediaStoragePath,payload.thumbnailStoragePath].filter((x):x is string=>typeof x==="string"&&isD1StoryStorageKey(story.author_uid,x));
+    const highlightedKeys = await getD1HighlightedStoryMediaKeys(db,story.author_uid);
+    const removableKeys = keys.filter(key=>!highlightedKeys.has(key));
     await db.prepare("DELETE FROM stories WHERE id=?").bind(id).run();
-    if (keys.length) await env.KINDRED_PUBLIC.delete(keys);
+    if (removableKeys.length) await env.KINDRED_PUBLIC.delete(removableKeys);
     if (story.author_uid!==user.uid && staff) {
       const now=iso(deps.nowMs);
       await db.batch([
@@ -176,7 +193,9 @@ export async function purgeExpiredD1Stories(env: Env, nowMs: number, batchSize =
     const keys = [payload.mediaStoragePath,payload.thumbnailStoragePath]
       .filter((key): key is string => isD1StoryStorageKey(row.author_uid,key));
     try {
-      if (keys.length) await env.KINDRED_PUBLIC.delete(keys);
+      const highlightedKeys = await getD1HighlightedStoryMediaKeys(env.DB,row.author_uid);
+      const removableKeys = keys.filter(key=>!highlightedKeys.has(key));
+      if (removableKeys.length) await env.KINDRED_PUBLIC.delete(removableKeys);
       await env.DB.prepare("DELETE FROM stories WHERE id=? AND expires_at_ms<=?").bind(row.id,nowMs).run();
       purged++;
     } catch {
