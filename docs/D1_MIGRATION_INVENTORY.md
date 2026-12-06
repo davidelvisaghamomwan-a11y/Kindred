@@ -105,3 +105,61 @@ This is a target model proposal, not a finalized schema. Before generating execu
 - No D1 SQL schema has been applied.
 - No Worker deployment has been triggered by this discovery document.
 - Do not merge this branch or remove Firestore until the implementation and migration have passed tests.
+
+
+## Kotlin model field inventory
+
+These fields are defined by the current Kotlin data models. They are the compatibility contract to preserve when designing D1 columns/JSON payloads. Optional fields must remain nullable where shown; timestamps are currently Firestore `Timestamp` values.
+
+### Identity and profiles
+
+- `PrivateUser`: `userId`, `email`, `interestedIn`, `minAgePref`, `maxAgePref`, `maxDistanceKm`, `hideOnlineStatus`, `exactLatitude`, `exactLongitude`, `createdAt`, `updatedAt`, `isTestAccount`, `testCommunityId`.
+- `PublicProfile`: `userId`, `displayName`, `age`, `dateOfBirth`, `gender`, `bio`, `cityLabel`, `country`, `coarseLatitude`, `coarseLongitude`, `geohash`, `geohash3`, `geohash4`, `interests`, `photoDataUrl`, `photoStoragePath`, `profilePhotos`, `photoStoragePaths`, `avatarSeed`, `discoverable`, `profileCompleted`, `suspended`, `hideOnlineStatus`, `photosVisibility`, `videosVisibility`, `infoVisibility`, `username`, `usernameChangeMonth`, `usernameChangesInMonth`, `pronouns`, `profileLink`, `pageInfo`, `category`, `isVerified`, `verifiedTier`, `isTestAccount`, `testCommunityId`, `pinnedPostIds`, `createdAt`, `updatedAt`.
+- `ProfileVerificationRecord`: `userId`, `phoneNumberMasked`, `phoneVerified`, `phoneVerifiedAt`, `selfieDataUrl`, `selfieStoragePath`, `selfieCaptured`, `selfieCapturedAt`, `planId`, `planTitle`, `planPriceDisplay`, `billingProductId`, `billingPurchaseToken`, `billingOrderId`, `paymentStatus`, `verificationStatus`, `paidUntilMs`, `updatedAt`.
+
+### Social graph and matching
+
+- `FollowRecord`: `followerUid`, `followingUid`, `followerName`, `followerPhoto`, `createdAt`.
+- `FriendRequestRecord`: `fromUid`, `toUid`, `status`, `createdAt`, `updatedAt`.
+- `FriendshipRecord`: `participantUids`, `createdBy`, `createdAt`.
+- `SwipeRecord`: `fromUserId`, `toUserId`, `direction`, `createdAt`.
+- `BlockRecord`: `blockerUid`, `blockedUid`, `reason`, `createdAt`.
+- `ProfileLikeRecord`: `fromUid`, `toUid`, `createdAt`.
+- `ProfileViewRecord`: `viewerUid`, `targetUid`, `viewerName`, `viewerPhoto`, `viewedAt`.
+- `FavoriteRecord`: `userId`, `targetUid`, `displayName`, `age`, `cityLabel`, `country`, `photoDataUrl`, `createdAt`.
+- `MatchRecord`: `participantUids`, `createdBy`, `conversationType`, `lastMessageText`, `lastMessageSenderId`, `lastMessageAt`, `lastMessageReadByUids`, `disappearingTtlSeconds`, `createdAt`, `updatedAt`.
+
+### Messaging and calls
+
+- `ChatMessage`: `matchId`, `senderId`, `participantUids`, `text`, `messageType`, `mediaDataUrl`, `mediaStoragePath`, `thumbnailDataUrl`, `thumbnailStoragePath`, `mediaMimeType`, `mediaChunkCount`, `mediaByteSize`, `mediaGifId`, `mediaDurationSec`, `replyToMessageId`, `replyToSenderId`, `replyToText`, `replyToType`, `storyId`, `storyAuthorUid`, `storyPreviewUrl`, `storyPreviewCaption`, `deletedForUids`, `unsent`, `unsentAt`, `readByUids`, `readAt`, `disappearingSeconds`, `viewOnce`, `openedByRecipient`, `expiresAtMs`, `createdAt`.
+- `TypingStatus`: `matchId`, `userId`, `isTyping`, `updatedAt`.
+- `CallSession`: `matchId`, `callerUid`, `calleeUid`, `participantUids`, `callType`, `status`, `callerMuted`, `calleeMuted`, `callerCameraOn`, `calleeCameraOn`, `endedAtMs`, `createdAt`, `updatedAt`.
+- `CallAudioChunk`: `matchId`, `callId`, `senderUid`, `participantUids`, `seq`, `sampleRateHz`, `audioBase64`, `createdAt`.
+- `CallVideoFrame`: `matchId`, `callId`, `senderUid`, `participantUids`, `seq`, `frameBase64`, `createdAt`.
+- `MediaChunkRecord`: `ownerUid`, `participantUids`, `seq`, `dataBase64`, `createdAt`.
+
+### Feed, video, comments and stories
+
+- `FeedPost`: `postId`, `userId`, `authorId`, `authorName`, `authorPhoto`, `authorCountry`, `authorCity`, `caption`, `mediaType`, `mediaDataUrl`, `mediaStoragePath`, `mediaUrl`, `mediaUrls`, `mediaStoragePaths`, `thumbnailDataUrl`, `thumbnailStoragePath`, `mediaMimeType`, `mediaDurationSec`, `mediaByteSize`, `chunkCount`, `likedByUids`, `likesCount`, `savedByUids`, `commentCount`, `commentsCount`, `location`, `isTestAccount`, `testCommunityId`, `createdAt`.
+- `VideoPost`: `userId`, `authorName`, `authorPhoto`, `authorCountry`, `caption`, `mediaDataUrl`, `mediaStoragePath`, `thumbnailDataUrl`, `thumbnailStoragePath`, `mediaMimeType`, `mediaDurationSec`, `mediaByteSize`, `chunkCount`, `likedByUids`, `savedByUids`, `commentCount`, `isSponsored`, `sponsorCtaLabel`, `sponsorUrl`, `sponsorBrandName`, `createdAt`.
+- `FeedComment`: `postId`, `userId`, `authorId`, `authorName`, `authorPhoto`, `text`, `likedByUids`, `replyToCommentId`, `replyToAuthorName`, `replyToText`, `createdAt`.
+- `StoryItem`: `userId`, `authorName`, `authorPhoto`, `authorCountry`, `mediaType`, `mediaDataUrl`, `mediaStoragePath`, `thumbnailDataUrl`, `thumbnailStoragePath`, `caption`, `mediaDurationSec`, `chunkCount`, `viewerUids`, `likedByUids`, `expiresAt`, `expiresAtMs`, `isTestAccount`, `testCommunityId`, `createdAt`.
+- `StoryHighlight`: `userId`, `title`, `coverUrl`, `coverStoragePath`, `storyItems`, `createdAt`.
+- `ProfileVideoItem`: `userId`, `caption`, `mediaDataUrl`, `mediaStoragePath`, `thumbnailDataUrl`, `thumbnailStoragePath`, `mediaMimeType`, `mediaDurationSec`, `mediaByteSize`, `chunkCount`, `createdAt`.
+
+### Moderation, presence and devices
+
+- `UserPresence`: `userId`, `online`, `hideOnlineStatus`, `lastSeenAt`, `updatedAt`.
+- `FcmTokenRecord`: `userId`, `token`, `platform`, `updatedAt`.
+- `ReportRecord`: `reporterUid`, `reportedUid`, `reason`, `details`, `sourceSurface`, `matchId`, `status`, `resolvedBy`, `resolvedAt`, `createdAt`.
+- `ModerationNoticeRecord`: `targetUid`, `moderatorUid`, `contentType`, `contentId`, `contentPreview`, `reason`, `details`, `read`, `createdAt`.
+- `AdminActivityLogRecord`: `actorUid`, `actorEmail`, `action`, `targetUid`, `contentId`, `contentType`, `reason`, `details`, `relatedReportId`, `createdAt`.
+
+## Data-model cautions identified
+
+- The models currently contain legacy `*DataUrl` fields alongside R2 storage path fields. Migration must preserve existing records but must not copy large media payloads into D1; determine whether legacy data URLs exist in actual Firestore documents and migrate those media bytes to R2 before dropping any such payload field.
+- Several models store UID collections as arrays (`participantUids`, `likedByUids`, `savedByUids`, `viewerUids`, `readByUids`, `deletedForUids`). For scalable D1 queries and authorization, normalize these into relation tables rather than relying on JSON array scans.
+- Profile visibility is split across `photosVisibility`, `videosVisibility`, `infoVisibility`, and `discoverable`. Do not collapse these into one generic private flag.
+- `PrivateUser` contains exact latitude/longitude and preferences. These must remain private and must never be returned by public profile endpoints.
+- Messaging includes disappearing-message and view-once semantics; these need explicit server-side enforcement, not just client-side hiding.
+- Calls and media chunk models currently contain base64 payload fields. These are not suitable for D1 long-term storage; inspect usage and move binary payloads to appropriate media/streaming storage while retaining metadata and participant authorization.
