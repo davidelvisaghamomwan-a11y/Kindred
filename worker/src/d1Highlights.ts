@@ -29,13 +29,14 @@ function sanitizeStoryItems(uid:string,value:unknown):Record<string,unknown>[] {
     if(!item||typeof item!=="object"||Array.isArray(item)) throw new HttpError(400,"INVALID_STORY_ITEMS","Invalid story item.");
     const source=item as Record<string,unknown>;
     if(source.userId!==uid || !isValidD1HighlightStoryKey(uid,source.mediaStoragePath)) throw new HttpError(400,"INVALID_STORY_ITEMS","Highlight story items must belong to this profile and reference its R2 stories folder.");
+    if(source.mediaType!=="PHOTO"&&source.mediaType!=="VIDEO") throw new HttpError(400,"INVALID_STORY_ITEMS","Highlight story media type must be PHOTO or VIDEO.");
     if(source.thumbnailStoragePath!=null&&!isValidD1HighlightStoryKey(uid,source.thumbnailStoragePath)) throw new HttpError(400,"INVALID_STORY_ITEMS","Invalid highlight thumbnail reference.");
     if(Object.values(source).some(v=>typeof v==="string"&&/^data:[^,]*;base64,/i.test(v))) throw new HttpError(413,"INLINE_MEDIA_NOT_ALLOWED","Highlight media must remain in R2.");
     return {
       id:typeof source.id==="string"?source.id.slice(0,128):"",
       userId:uid,
       authorName:typeof source.authorName==="string"?source.authorName.slice(0,40):"",
-      mediaType:source.mediaType==="VIDEO"?"VIDEO":"PHOTO",
+      mediaType:source.mediaType,
       mediaStoragePath:source.mediaStoragePath,
       thumbnailStoragePath:typeof source.thumbnailStoragePath==="string"?source.thumbnailStoragePath:null,
       caption:typeof source.caption==="string"?source.caption.slice(0,300):null,
