@@ -974,4 +974,31 @@ class KindredMediaApiClientTest {
         assertEquals(6, index.get())
     }
 
+
+    @Test
+    fun d1ReelClientUsesAuthenticatedRoutes() = runTest {
+        val expected = listOf("GET" to "/v1/reels?limit=12", "POST" to "/v1/reels")
+        val index = AtomicInteger(0)
+        server.responder = { req ->
+            val route = expected[index.getAndIncrement()]
+            assertEquals(route.first, req.method)
+            assertEquals(route.second, req.path)
+            assertEquals("Bearer reel-token", req.headers["authorization"])
+            TestHttpResponse(status = if (req.method == "POST") 201 else 200, body = """{"ok":true,"reels":[]}""")
+        }
+        val client = KindredMediaApiClient(
+            baseUrlProvider = { server.baseUrl },
+            idTokenProvider = { "reel-token" }
+        )
+        assertTrue(client.fetchD1Reels(limit = 12).isSuccess)
+        assertTrue(
+            client.createD1Reel(
+                org.json.JSONObject()
+                    .put("mediaType", "VIDEO")
+                    .put("mediaStoragePath", "users/u1/reels/r1.mp4")
+            ).isSuccess
+        )
+        assertEquals(2, index.get())
+    }
+
 }
