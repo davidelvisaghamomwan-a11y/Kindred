@@ -65,17 +65,32 @@ export async function handleFirestoreMigrationRequest(
   if (method === "POST" && url.pathname === "/admin/firestore-migration/start") {
     const existing = await env.DB.prepare("SELECT * FROM firestore_migration_state WHERE migration_key=?")
       .bind(MIGRATION_KEY).first<MigrationState>();
-    if (existing) {
+    if (existing && existing.status !== "STARTING" && existing.status !== "ERROR") {
       return response({ ok: true, alreadyStarted: true, migration: existing });
     }
-    const root = await backend.listCollectionIds();
-    if (root.nextPageToken) {
-      throw new HttpError(503, "TOO_MANY_ROOT_COLLECTIONS", "Root collection discovery exceeded one page; migration was not started.");
+    if (existing) {
+      await env.DB.prepare("UPDATE firestore_migration_state SET status='STARTING',last_error=NULL,updated_at=? WHERE migration_key=?")
+        .bind(now, MIGRATION_KEY).run();
+    } else {
+      await env.DB.prepare("INSERT INTO firestore_migration_state (migration_key,source_project_id,source_database_id,status,documents_archived,collections_scanned,started_at,updated_at) VALUES (?,?,?,'STARTING',0,0,?,?)")
+        .bind(MIGRATION_KEY, projectId, dbId, now, now).run();
+    }
+    let root: { collectionIds: string[]; nextPageToken?: string };
+    try {
+      root = await backend.listCollectionIds();
+      if (root.nextPageToken) {
+        throw new HttpError(503, "TOO_MANY_ROOT_COLLECTIONS", "Root collection discovery exceeded one page.");
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Firestore root collection discovery failed.";
+      await env.DB.prepare("UPDATE firestore_migration_state SET status='ERROR',last_error=?,updated_at=? WHERE migration_key=?")
+        .bind(message.slice(0, 1000), now, MIGRATION_KEY).run();
+      throw error;
     }
     const statements = [
-      env.DB.prepare("INSERT INTO firestore_migration_state (migration_key,source_project_id,source_database_id,status,documents_archived,collections_scanned,started_at,updated_at) VALUES (?,?,?,'RUNNING',0,0,?,?)")
-        .bind(MIGRATION_KEY, projectId, dbId, now, now),
       ...root.collectionIds.map((id) => env.DB!.prepare("INSERT OR IGNORE INTO firestore_migration_queue (collection_path,parent_document_path,status,discovered_at) VALUES (?,NULL,'PENDING',?)").bind(id, now)),
+      env.DB.prepare("UPDATE firestore_migration_state SET status='RUNNING',last_error=NULL,updated_at=? WHERE migration_key=?")
+        .bind(now, MIGRATION_KEY),
     ];
     await env.DB.batch(statements);
     return response({ ok: true, started: true, rootCollectionsQueued: root.collectionIds.length, firebaseAuth: "UNCHANGED" }, 202);
@@ -159,7 +174,7 @@ export async function runScheduledFirestoreMigrationBatch(
     new Request(`${internalUrl}/status`, { method: "GET" }), env, backend
   );
   const status = await statusResponse.json() as { migration?: MigrationState | null };
-  if (!status.migration) {
+  if (!status.migration || status.migration.status === "STARTING" || status.migration.status === "ERROR") {
     const startResponse = await handleFirestoreMigrationRequest(
       new Request(`${internalUrl}/start`, { method: "POST" }), env, backend
     );
