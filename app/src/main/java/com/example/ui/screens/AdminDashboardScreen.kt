@@ -58,7 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.model.AdminActivityLogRecord
-import com.example.model.BlueTickPlan
+import com.example.model.VerificationBadgeTier
 import com.example.model.FeedPost
 import com.example.model.GenuineAnalyticsSummary
 import com.example.model.ProfileVerificationRecord
@@ -643,7 +643,7 @@ fun AdminDashboardScreen(
                                     val memberName = member?.displayName?.takeIf { it.isNotBlank() } ?: record.userId
                                     val isCurrentlyVerified = member?.isVerified == true || record.verificationStatus == "VERIFIED"
                                     val resolvedTier = member?.verifiedTier?.takeIf { it.isNotBlank() }
-                                        ?: BlueTickPlan.MONTHLY_BLUE.tier
+                                        ?: VerificationBadgeTier.BLUE_MONTHLY.tier
                                     Card(
                                         shape = RoundedCornerShape(18.dp),
                                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
