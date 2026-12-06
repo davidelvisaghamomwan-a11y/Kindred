@@ -36,6 +36,15 @@ jobs:
           cache-dependency-path: worker/package-lock.json
       - name: Install Worker dependencies
         run: npm ci
+      - name: Validate guarded D1 schema apply script
+        run: |
+          bash -n scripts/apply-d1-schema.sh
+          set +e
+          env -u CONFIRM_KINDRED_D1_SCHEMA -u CONFIRM_KINDRED_D1_DATABASE_ID bash scripts/apply-d1-schema.sh
+          status=$?
+          set -e
+          test "$status" -eq 2
+
       - name: Validate D1 schema with SQLite
         run: |
           python3 - <<'PY'
