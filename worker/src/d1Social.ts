@@ -25,9 +25,9 @@ export async function handleD1ProfileRequest(request: Request, env: Env, deps: A
   const profile:Record<string,unknown>={}; for(const key of FIELDS) if(body[key]!==undefined) profile[key]=body[key];
   // D1 stores metadata only. Reject legacy inline image payloads rather than persisting
   // base64 media in the relational database; callers must upload media to R2 first.
-  const inlineMediaKeys = new Set(["photodataurl","thumbnaildataurl","mediadataurl","dataurl","base64"]);
+  
   const containsInlineMedia = (value: unknown, key = ""): boolean => {
-   if (typeof value === "string") return inlineMediaKeys.has(key.toLowerCase()) && /^data:[^,]*;base64,/i.test(value.trim());
+   if (typeof value === "string") return /^data:[^,]*;base64,/i.test(value.trim());
    if (Array.isArray(value)) return value.some(item => containsInlineMedia(item,key));
    if (value && typeof value === "object") return Object.entries(value as Record<string,unknown>).some(([childKey,child]) => containsInlineMedia(child,childKey));
    return false;
