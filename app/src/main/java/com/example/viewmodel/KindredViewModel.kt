@@ -186,8 +186,7 @@ class KindredViewModel(
             socialRepo = socialRepo,
             kindRepo = repository
         ),
-        socialRepo = socialRepo,
-        kindRepo = repository
+        socialRepo = socialRepo
     )
 ) : ViewModel() {
 
