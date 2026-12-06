@@ -190,6 +190,100 @@ class KindredMediaApiClient(
         }
     }
 
+    /**
+     * Authenticated D1 post operations. The Worker derives the actor UID from Firebase
+     * Authentication and enforces post ownership, blocks, private-profile access and staff roles.
+     * These adapters are intentionally not enabled in the repositories until parity testing passes.
+     */
+    suspend fun fetchD1Posts(
+        limit: Int = 20,
+        before: String? = null,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        val query = buildString {
+            append("?limit=")
+            append(limit.coerceIn(1, 50))
+            if (!before.isNullOrBlank()) {
+                append("&before=")
+                append(URLEncoder.encode(before, "UTF-8"))
+            }
+        }
+        return d1Request("/v1/posts$query", "GET", null, timeoutMs)
+    }
+
+    suspend fun createD1Post(
+        post: JSONObject,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> = d1Request("/v1/posts", "POST", post, timeoutMs)
+
+    suspend fun setD1PostLike(
+        postId: String,
+        liked: Boolean,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (postId.isBlank()) return Result.failure(IllegalArgumentException("Post ID is empty."))
+        return d1Request(
+            "/v1/posts/${URLEncoder.encode(postId, "UTF-8")}/like",
+            "PUT",
+            JSONObject().put("liked", liked),
+            timeoutMs
+        )
+    }
+
+    suspend fun addD1PostComment(
+        postId: String,
+        text: String,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (postId.isBlank()) return Result.failure(IllegalArgumentException("Post ID is empty."))
+        return d1Request(
+            "/v1/posts/${URLEncoder.encode(postId, "UTF-8")}/comments",
+            "POST",
+            JSONObject().put("text", text),
+            timeoutMs
+        )
+    }
+
+    suspend fun deleteD1Post(
+        postId: String,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (postId.isBlank()) return Result.failure(IllegalArgumentException("Post ID is empty."))
+        return d1Request("/v1/posts/${URLEncoder.encode(postId, "UTF-8")}", "DELETE", null, timeoutMs)
+    }
+
+    private suspend fun d1Request(
+        path: String,
+        method: String,
+        payload: JSONObject?,
+        timeoutMs: Long
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val baseUrl = runCatching { requireConfiguredBaseUrl() }
+            .getOrElse { return@withContext Result.failure(it) }
+        try {
+            val result = withTimeout(timeoutMs) {
+                executeWithAuthAndRetry(maxAttempts = 3) { token ->
+                    val body = payload?.toString()?.toRequestBody(JSON_MEDIA_TYPE)
+                    val request = Request.Builder()
+                        .url(KindredMediaConfig.buildEndpoint(baseUrl, path))
+                        .header("Authorization", "Bearer $token")
+                        .method(method, body)
+                        .build()
+                    executeCall(request).use { response ->
+                        val bodyText = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) throw parseWorkerError(response.code, bodyText)
+                        if (bodyText.isBlank()) JSONObject() else JSONObject(bodyText)
+                    }
+                }
+            }
+            Result.success(result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun uploadFileMultipart(
         file: File,
         objectKey: String,
