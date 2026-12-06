@@ -749,8 +749,8 @@ export async function handleRequest(
           tables.push({ name, rows });
         }
         const migrationState = await env.DB.prepare(
-          "SELECT state, last_error, updated_at FROM firestore_migration_state ORDER BY updated_at DESC LIMIT 1"
-        ).first<{ state?: string; last_error?: string | null; updated_at?: number | string }>().catch(() => null);
+          "SELECT status, last_error, updated_at FROM firestore_migration_state ORDER BY updated_at DESC LIMIT 1"
+        ).first<{ status?: string; last_error?: string | null; updated_at?: number | string }>().catch(() => null);
         const archived = await env.DB.prepare(
           "SELECT COUNT(*) AS count FROM firestore_document_archive"
         ).first<{ count: number }>().catch(() => null);
@@ -761,7 +761,7 @@ export async function handleRequest(
           tables,
           firestoreArchive: {
             documents: Number(archived?.count ?? 0),
-            state: migrationState?.state ?? "NOT_STARTED",
+            state: migrationState?.status ?? "NOT_STARTED",
             lastError: migrationState?.last_error ?? null,
             updatedAt: migrationState?.updated_at ?? null
           }
