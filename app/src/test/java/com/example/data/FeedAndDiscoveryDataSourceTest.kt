@@ -2,6 +2,7 @@ package com.example.data
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -11,6 +12,15 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class FeedAndDiscoveryDataSourceTest {
+
+
+    @Test
+    fun d1FeedOffloadIsEnabledOnlyForDebugBuildsWithWorkerUrl() {
+        assertTrue(shouldUseD1FeedOffload(debugBuild = true, workerUrlConfigured = true))
+        assertFalse(shouldUseD1FeedOffload(debugBuild = false, workerUrlConfigured = true))
+        assertFalse(shouldUseD1FeedOffload(debugBuild = true, workerUrlConfigured = false))
+        assertFalse(shouldUseD1FeedOffload(debugBuild = false, workerUrlConfigured = false))
+    }
 
     @Test
     fun parseD1FeedPostsPayloadMapsR2MediaAndViewerEngagement() {
