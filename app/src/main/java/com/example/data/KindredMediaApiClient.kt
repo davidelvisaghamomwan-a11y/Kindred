@@ -195,6 +195,49 @@ class KindredMediaApiClient(
      * Authentication and enforces post ownership, blocks, private-profile access and staff roles.
      * These adapters are intentionally not enabled in the repositories until parity testing passes.
      */
+    suspend fun fetchD1Stories(
+        authorUid: String? = null,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        val query = if (authorUid.isNullOrBlank()) "" else "?authorUid=${URLEncoder.encode(authorUid, "UTF-8")}"
+        return d1Request("/v1/stories$query", "GET", null, timeoutMs)
+    }
+
+    suspend fun createD1Story(
+        story: JSONObject,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> = d1Request("/v1/stories", "POST", story, timeoutMs)
+
+    suspend fun markD1StoryViewed(
+        storyId: String,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (storyId.isBlank()) return Result.failure(IllegalArgumentException("Story ID is empty."))
+        return d1Request("/v1/stories/${URLEncoder.encode(storyId, "UTF-8")}/view", "POST", null, timeoutMs)
+    }
+
+    suspend fun setD1StoryLike(
+        storyId: String,
+        liked: Boolean,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (storyId.isBlank()) return Result.failure(IllegalArgumentException("Story ID is empty."))
+        return d1Request(
+            "/v1/stories/${URLEncoder.encode(storyId, "UTF-8")}/like",
+            "PUT",
+            JSONObject().put("liked", liked),
+            timeoutMs
+        )
+    }
+
+    suspend fun deleteD1Story(
+        storyId: String,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (storyId.isBlank()) return Result.failure(IllegalArgumentException("Story ID is empty."))
+        return d1Request("/v1/stories/${URLEncoder.encode(storyId, "UTF-8")}", "DELETE", null, timeoutMs)
+    }
+
     suspend fun fetchD1Posts(
         limit: Int = 20,
         before: String? = null,
