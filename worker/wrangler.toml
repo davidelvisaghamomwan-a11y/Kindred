@@ -8,6 +8,7 @@ FIREBASE_PROJECT_ID = "gen-lang-client-0075373033"
 # Configured in Cloudflare Dashboard Variables (avoid blanking it out during `wrangler deploy`):
 # CLOUDINARY_CLOUD_NAME = ""
 PRIVATE_URL_TTL_SECONDS = "86400"
+R2_PUBLIC_BUCKET_NAME = "kindred-media"
 
 [triggers]
 crons = ["*/15 * * * *"]
@@ -33,4 +34,7 @@ bucket_name = "kindred-private"
 # - CLOUDINARY_API_KEY
 # - CLOUDINARY_API_SECRET
 # - MEDIA_SIGNING_SECRET
+# - R2_ACCOUNT_ID
+# - R2_ACCESS_KEY_ID
+# - R2_SECRET_ACCESS_KEY (R2 Object Read & Write token; used only to sign direct PUTs)
 # - GOOGLE_SERVICE_ACCOUNT_JSON (or GOOGLE_SERVICE_ACCOUNT_EMAIL + GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY)

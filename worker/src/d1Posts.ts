@@ -14,8 +14,33 @@ import {
   validateSafeMediaUrlOrEmpty,
 } from "./d1Utils.ts";
 import { isAdminUser } from "./adminRoles.ts";
+import { ensureEngagementTables } from "./schemaRepair.ts";
 import { HttpError } from "./types.ts";
-import type { Env, VerifiedFirebaseUser } from "./types.ts";
+import type { D1DatabaseLike, Env, VerifiedFirebaseUser } from "./types.ts";
+
+function isMissingTable(error: unknown, table: string): boolean {
+  return new RegExp(`no such table:\\s*${table}`, "i").test(String(error));
+}
+
+async function readEngagementTargetIds(
+  db: D1DatabaseLike,
+  table: "content_likes" | "content_saves",
+  targetType: "POST" | "REEL",
+  userId: string
+): Promise<Set<string>> {
+  try {
+    const rows = await db
+      .prepare(`SELECT target_id FROM ${table} WHERE target_type = ? AND user_id = ?`)
+      .bind(targetType, userId)
+      .all<{ target_id: string }>();
+    return new Set(rows.results.map((row) => String(row.target_id)));
+  } catch (error) {
+    // Older databases can be missing the table until the repair migration or
+    // runtime repair completes. The feed must still render.
+    if (isMissingTable(error, table)) return new Set();
+    throw error;
+  }
+}
 
 function mapFeedPost(
   row: Record<string, unknown>,
@@ -113,6 +138,14 @@ export async function handlePostsAndReelsRoutes(
   const db = requireDb(env);
   const url = new URL(request.url);
 
+  if (
+    path.startsWith("/api/v1/posts") ||
+    path.startsWith("/api/v1/reels") ||
+    path.startsWith("/api/v1/comments/")
+  ) {
+    await ensureEngagementTables(db);
+  }
+
   // 6. Feed Posts
   if (path === "/api/v1/posts" && method === "GET") {
     const limit = clampLimit(url.searchParams.get("limit"), 25, 100);
@@ -121,16 +154,8 @@ export async function handlePostsAndReelsRoutes(
     const savedOnly = url.searchParams.get("savedOnly") === "true";
     const blocked = await getBlockedUidSet(db, user.uid);
 
-    const likedRows = await db
-      .prepare(`SELECT target_id FROM content_likes WHERE target_type = 'POST' AND user_id = ?`)
-      .bind(user.uid)
-      .all<{ target_id: string }>();
-    const savedRows = await db
-      .prepare(`SELECT target_id FROM content_saves WHERE target_type = 'POST' AND user_id = ?`)
-      .bind(user.uid)
-      .all<{ target_id: string }>();
-    const likedIds = new Set(likedRows.results.map((r) => r.target_id));
-    const savedIds = new Set(savedRows.results.map((r) => r.target_id));
+    const likedIds = await readEngagementTargetIds(db, "content_likes", "POST", user.uid);
+    const savedIds = await readEngagementTargetIds(db, "content_saves", "POST", user.uid);
 
     let rows;
     if (savedOnly) {
@@ -373,16 +398,8 @@ export async function handlePostsAndReelsRoutes(
     const savedOnly = url.searchParams.get("savedOnly") === "true";
     const blocked = await getBlockedUidSet(db, user.uid);
 
-    const likedRows = await db
-      .prepare(`SELECT target_id FROM content_likes WHERE target_type = 'REEL' AND user_id = ?`)
-      .bind(user.uid)
-      .all<{ target_id: string }>();
-    const savedRows = await db
-      .prepare(`SELECT target_id FROM content_saves WHERE target_type = 'REEL' AND user_id = ?`)
-      .bind(user.uid)
-      .all<{ target_id: string }>();
-    const likedIds = new Set(likedRows.results.map((r) => r.target_id));
-    const savedIds = new Set(savedRows.results.map((r) => r.target_id));
+    const likedIds = await readEngagementTargetIds(db, "content_likes", "REEL", user.uid);
+    const savedIds = await readEngagementTargetIds(db, "content_saves", "REEL", user.uid);
 
     let rows;
     if (savedOnly) {

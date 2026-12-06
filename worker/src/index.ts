@@ -9,6 +9,7 @@ import { D1TestCommunityStore } from "./testCommunityStore.ts";
 import type { TestCommunityStore } from "./testCommunityStore.ts";
 import { requireDb } from "./d1Utils.ts";
 import { extractBearerToken, verifyFirebaseIdToken } from "./firebaseAuth.ts";
+import { createPresignedPut, presignConfigured } from "./r2Presign.ts";
 import { createSignedPrivateMediaUrl, verifySignedPrivateMediaParams } from "./signing.ts";
 import { DEFAULT_TEST_COMMUNITY_ID } from "./testCommunityData.ts";
 import {
@@ -244,6 +245,110 @@ async function buildR2MediaResponse(
   return new Response(request.method === "HEAD" ? null : obj.body ?? (await obj.arrayBuffer()), {
     status: 200,
     headers,
+  });
+}
+
+async function handleVerifyUpload(
+  request: Request,
+  env: Env,
+  deps: WorkerRuntimeDeps
+): Promise<Response> {
+  const user = await authenticateRequest(request, env, deps);
+  const body = (await request.json().catch(() => null)) as {
+    objectKey?: string;
+    contentType?: string;
+  } | null;
+  if (!body) {
+    throw new HttpError(400, "INVALID_JSON", "Expected an objectKey and contentType body.");
+  }
+  const target = validateUploadTarget(
+    typeof body.objectKey === "string" ? body.objectKey.trim() : "",
+    user.uid,
+    body.contentType
+  );
+  if (target.visibility !== "public") {
+    throw new HttpError(403, "PRIVATE_MEDIA_REQUIRES_GATEWAY", "Direct upload verification is only available for public media.");
+  }
+
+  const object = await env.KINDRED_PUBLIC.head(target.objectKey);
+  if (!object) {
+    throw new HttpError(404, "NOT_FOUND", "Uploaded object was not found.");
+  }
+  const storedType = object.httpMetadata?.contentType?.split(";")[0].trim().toLowerCase();
+  if (storedType && storedType !== target.contentType) {
+    await env.KINDRED_PUBLIC.delete(target.objectKey);
+    throw new HttpError(415, "CONTENT_TYPE_MISMATCH", "Uploaded object content type does not match the signed upload.");
+  }
+
+  // Read enough of the object to validate its container signature. This closes
+  // the gap where a presigned PUT could otherwise bypass the gateway's magic
+  // byte checks.
+  const preview = await env.KINDRED_PUBLIC.get(target.objectKey, { range: { offset: 0, length: 64 } });
+  if (!preview) {
+    throw new HttpError(404, "NOT_FOUND", "Uploaded object was not found.");
+  }
+  validateMediaMagicBytes(new Uint8Array(await preview.arrayBuffer()), target.contentType);
+
+  return jsonResponse({
+    ok: true,
+    objectKey: target.objectKey,
+    contentType: target.contentType,
+    byteSize: object.size,
+    verified: true,
+  });
+}
+
+async function handlePresignUpload(
+  request: Request,
+  env: Env,
+  deps: WorkerRuntimeDeps
+): Promise<Response> {
+  const user = await authenticateRequest(request, env, deps);
+  const body = (await request.json().catch(() => null)) as {
+    objectKey?: string;
+    contentType?: string;
+    byteSize?: number;
+  } | null;
+  if (!body) {
+    throw new HttpError(400, "INVALID_JSON", "Expected an objectKey, contentType and byteSize body.");
+  }
+
+  const rawObjectKey = typeof body.objectKey === "string" ? body.objectKey.trim() : "";
+  if (!rawObjectKey) {
+    throw new HttpError(400, "INVALID_OBJECT_KEY", "objectKey is required.");
+  }
+  const target = validateUploadTarget(rawObjectKey, user.uid, body.contentType);
+  if (target.visibility !== "public") {
+    throw new HttpError(403, "PRIVATE_MEDIA_REQUIRES_GATEWAY", "Direct uploads are only available for public media.");
+  }
+  const byteSize = Number(body.byteSize ?? 0);
+  if (!Number.isFinite(byteSize) || byteSize <= 0) {
+    throw new HttpError(400, "INVALID_FILE_SIZE", "byteSize must be a positive number.");
+  }
+  if (byteSize > target.maxBytes) {
+    throw new HttpError(413, "PAYLOAD_TOO_LARGE", `File exceeds maximum allowed size of ${target.maxBytes} bytes.`);
+  }
+
+  const presigned = await createPresignedPut(env, target.objectKey, target.contentType);
+  const origin = env.PUBLIC_WORKER_URL?.trim().replace(/\/+$/, "") || new URL(request.url).origin;
+  return jsonResponse({
+    ok: true,
+    uploadUrl: presigned.uploadUrl,
+    method: "PUT",
+    headers: { "Content-Type": presigned.contentType },
+    expiresIn: presigned.expiresIn,
+    objectKey: target.objectKey,
+    storagePath: target.objectKey,
+    bucketBinding: "KINDRED_PUBLIC",
+    visibility: "public",
+    mediaKind: target.mediaKind,
+    contentType: presigned.contentType,
+    byteSize,
+    ownerUid: user.uid,
+    mediaUrl: `${origin}/media/public/${encodeObjectPath(target.objectKey)}`,
+    originalUrl: `${origin}/media/public/${encodeObjectPath(target.objectKey)}`,
+    cloudinaryOptimized: false,
+    uploadedAt: new Date().toISOString(),
   });
 }
 
@@ -638,12 +743,21 @@ export async function handleRequest(
         privateBucketBound: Boolean(env.KINDRED_PRIVATE),
         cloudinaryConfigured: Boolean(getCloudinaryConfig(env)),
         signingConfigured: Boolean(env.MEDIA_SIGNING_SECRET?.trim()),
+        presignConfigured: presignConfigured(env),
         testCommunityConfigured: isServiceAccountConfigured(env),
       });
     }
 
     if ((method === "POST" || method === "PUT") && path === "/media/upload") {
       return await handleUpload(request, env, deps);
+    }
+
+    if (method === "POST" && path === "/media/presign-upload") {
+      return await handlePresignUpload(request, env, deps);
+    }
+
+    if (method === "POST" && path === "/media/verify-upload") {
+      return await handleVerifyUpload(request, env, deps);
     }
 
     if (method === "POST" && path === "/media/sign-url") {

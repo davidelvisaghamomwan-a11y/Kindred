@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { D1DatabaseLike, D1ExecResultLike, D1PreparedStatementLike, D1ResultLike } from "../src/types.ts";
 
 const MIGRATIONS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../migrations");
-const SCHEMA_SQL_PATHS = ["0001_social_schema.sql", "0002_test_community_documents.sql", "0003_admin_users.sql"].map((file) =>
+const SCHEMA_SQL_PATHS = ["0001_social_schema.sql", "0002_test_community_documents.sql", "0003_admin_users.sql", "0004_story_engine.sql", "0005_engagement_repair.sql"].map((file) =>
   resolve(MIGRATIONS_DIR, file)
 );
 

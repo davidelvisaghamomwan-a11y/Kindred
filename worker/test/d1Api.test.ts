@@ -566,3 +566,110 @@ test("D1 posts, reels, stories, highlights, verification, admin moderation, and 
   );
   assert.equal(((await bobWalletRes.json()) as { wallet: { balance: number } }).wallet.balance, 50);
 });
+
+test("Story overlays persist, expired stories stay in the private archive, and only the author can open it", async () => {
+  const keys = await generateRsaKeys();
+  const nowSec = 1_760_000_000;
+  const nowMs = nowSec * 1000;
+  const aliceJwt = await signUserJwt(keys.privateKey, "alice", "alice@kindred.test", nowSec);
+  const bobJwt = await signUserJwt(keys.privateKey, "bob", "bob@kindred.test", nowSec);
+  const deps = { overrideKeyByKid: async () => keys.publicKey, nowSec: () => nowSec, nowMs: () => nowMs };
+  const { env } = createD1Env();
+  const overlays = [
+    { type: "TEXT", text: "Safe zone", x: 0.5, y: 0.5, color: "#FFFFFF" },
+    { type: "STICKER", text: "✨", x: 0.3, y: 0.7, scale: 1.2 },
+  ];
+
+  const createStory = async (id: string) => {
+    const res = await handleRequest(
+      new Request("https://kindred-media-api.example.workers.dev/api/v1/stories", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${aliceJwt}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id,
+          mediaType: "PHOTO",
+          mediaUrl: `https://kindred-media-api.example.workers.dev/media/public/users/alice/stories/${id}.webp`,
+          mediaStoragePath: `users/alice/stories/${id}.webp`,
+          overlays,
+          // Server must ignore this and enforce its own 24-hour TTL.
+          expiresAtMs: nowMs + 365 * 24 * 60 * 60 * 1000,
+        }),
+      }),
+      env,
+      deps
+    );
+    assert.equal(res.status, 201);
+    return ((await res.json()) as { story: { id: string; overlays: unknown[]; expiresAtMs: number } }).story;
+  };
+
+  const longVideo = await handleRequest(
+    new Request("https://kindred-media-api.example.workers.dev/api/v1/stories", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${aliceJwt}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: "story_long_video",
+        mediaType: "VIDEO",
+        mediaUrl: "https://kindred-media-api.example.workers.dev/media/public/users/alice/stories/long.mp4",
+        mediaStoragePath: "users/alice/stories/long.mp4",
+        durationMs: 16_000,
+      }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(longVideo.status, 400);
+
+  const active = await createStory("story_active");
+  assert.deepEqual(active.overlays, overlays);
+  assert.equal(active.expiresAtMs, nowMs + 24 * 60 * 60 * 1000);
+  await createStory("story_expired");
+  await env.DB!.prepare(`UPDATE stories SET expires_at_ms = ? WHERE id = ?`)
+    .bind(nowMs - 1_000, "story_expired")
+    .run();
+
+  const activeRes = await handleRequest(
+    new Request("https://kindred-media-api.example.workers.dev/api/v1/stories", {
+      headers: { Authorization: `Bearer ${aliceJwt}` },
+    }),
+    env,
+    deps
+  );
+  assert.equal(activeRes.status, 200);
+  const activeStories = ((await activeRes.json()) as { stories: Array<{ id: string; overlays: unknown[]; expiresAtMs: number }> }).stories;
+  assert.equal(activeStories.some((s) => s.id === "story_active"), true);
+  assert.equal(activeStories.some((s) => s.id === "story_expired"), false);
+  assert.deepEqual(activeStories.find((s) => s.id === "story_active")?.overlays, overlays);
+
+  const bobArchive = await handleRequest(
+    new Request("https://kindred-media-api.example.workers.dev/api/v1/stories/archive/alice", {
+      headers: { Authorization: `Bearer ${bobJwt}` },
+    }),
+    env,
+    deps
+  );
+  assert.equal(bobArchive.status, 403);
+
+  const purge = await handleRequest(
+    new Request("https://kindred-media-api.example.workers.dev/api/v1/stories/purge-expired", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${aliceJwt}` },
+    }),
+    env,
+    deps
+  );
+  assert.equal(purge.status, 200);
+  const purgeBody = (await purge.json()) as { purgedCount: number; archivedCount: number };
+  assert.equal(purgeBody.purgedCount, 0);
+  assert.equal(purgeBody.archivedCount, 1);
+
+  const archive = await handleRequest(
+    new Request("https://kindred-media-api.example.workers.dev/api/v1/stories/archive/alice", {
+      headers: { Authorization: `Bearer ${aliceJwt}` },
+    }),
+    env,
+    deps
+  );
+  assert.equal(archive.status, 200);
+  const archivedStories = ((await archive.json()) as { stories: Array<{ id: string }> }).stories;
+  assert.equal(archivedStories.some((s) => s.id === "story_expired"), true);
+});

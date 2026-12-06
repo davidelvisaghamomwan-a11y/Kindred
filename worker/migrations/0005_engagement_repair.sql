@@ -1,0 +1,57 @@
+-- Kindred — repair missing post/reel engagement tables
+-- Some older D1 databases were bootstrapped before migration 0001 completed,
+-- so the Home feed failed with "no such table: content_likes". CREATE IF NOT
+-- EXISTS keeps this safe on databases that already have every table.
+
+CREATE TABLE IF NOT EXISTS content_likes (
+  id TEXT PRIMARY KEY,
+  target_type TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(target_type, target_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_content_likes_target ON content_likes(target_type, target_id);
+CREATE INDEX IF NOT EXISTS idx_content_likes_user ON content_likes(user_id, target_type);
+
+CREATE TABLE IF NOT EXISTS content_saves (
+  id TEXT PRIMARY KEY,
+  target_type TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(target_type, target_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_content_saves_target ON content_saves(target_type, target_id);
+CREATE INDEX IF NOT EXISTS idx_content_saves_user ON content_saves(user_id, target_type, created_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS comments (
+  id TEXT PRIMARY KEY,
+  target_type TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  author_name TEXT NOT NULL DEFAULT '',
+  author_username TEXT NOT NULL DEFAULT '',
+  author_photo_url TEXT NOT NULL DEFAULT '',
+  author_verified INTEGER NOT NULL DEFAULT 0,
+  text TEXT NOT NULL DEFAULT '',
+  reply_to_comment_id TEXT NOT NULL DEFAULT '',
+  reply_to_author_name TEXT NOT NULL DEFAULT '',
+  like_count INTEGER NOT NULL DEFAULT 0,
+  created_at_ms INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_comments_target ON comments(target_type, target_id, created_at_ms ASC);
+CREATE INDEX IF NOT EXISTS idx_comments_user ON comments(user_id);
+
+CREATE TABLE IF NOT EXISTS comment_likes (
+  id TEXT PRIMARY KEY,
+  comment_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(comment_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_comment_likes_comment ON comment_likes(comment_id);

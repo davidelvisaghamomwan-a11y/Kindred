@@ -94,6 +94,11 @@ export interface Env {
   MEDIA_SIGNING_SECRET?: string;
   PRIVATE_URL_TTL_SECONDS?: string;
   PUBLIC_WORKER_URL?: string;
+  /** R2 S3 API credentials used only to sign direct-upload PUT URLs. */
+  R2_ACCOUNT_ID?: string;
+  R2_ACCESS_KEY_ID?: string;
+  R2_SECRET_ACCESS_KEY?: string;
+  R2_PUBLIC_BUCKET_NAME?: string;
   GOOGLE_SERVICE_ACCOUNT_JSON?: string;
   GOOGLE_SERVICE_ACCOUNT_EMAIL?: string;
   GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY?: string;
