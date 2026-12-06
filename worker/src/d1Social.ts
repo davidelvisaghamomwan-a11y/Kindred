@@ -2,7 +2,7 @@ import { extractBearerToken, verifyFirebaseIdToken } from "./firebaseAuth.ts";
 import { HttpError } from "./types.ts";
 import type { Env, VerifiedFirebaseUser } from "./types.ts";
 
-interface AuthDeps { nowMs: number; nowSec?: () => number; fetcher?: typeof fetch; overrideKeyByKid?: (kid: string) => Promise<CryptoKey | null>; isStaff?: (uid: string) => Promise<boolean>; }
+interface AuthDeps { nowMs: number; nowSec?: () => number; fetcher?: typeof fetch; overrideKeyByKid?: (kid: string) => Promise<CryptoKey | null>; isStaff?: (uid: string, email?: string, emailVerified?: boolean) => Promise<boolean>; }
 const FIELDS = ["displayName","age","dateOfBirth","gender","bio","cityLabel","country","coarseLatitude","coarseLongitude","geohash","geohash3","geohash4","interests","photoDataUrl","photoStoragePath","profilePhotos","photoStoragePaths","avatarSeed","discoverable","profileCompleted","suspended","hideOnlineStatus","photosVisibility","videosVisibility","infoVisibility","username","usernameChangeMonth","usernameChangesInMonth","pronouns","profileLink","pageInfo","category","isVerified","verifiedTier","isTestAccount","testCommunityId","pinnedPostIds"];
 function reply(body: unknown, status=200) { return new Response(JSON.stringify(body), {status,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}}); }
 async function auth(request: Request, env: Env, deps: AuthDeps): Promise<VerifiedFirebaseUser> {
@@ -86,7 +86,7 @@ export async function handleD1ProfileRequest(request: Request, env: Env, deps: A
  const staffRecord = deps.isStaff
   ? null
   : await env.DB.prepare("SELECT 1 AS staff FROM admins WHERE uid=? UNION ALL SELECT 1 AS staff FROM moderators WHERE uid=? LIMIT 1").bind(user.uid,user.uid).first();
- const isStaff = deps.isStaff ? await deps.isStaff(user.uid) : Boolean(staffRecord);
+ const isStaff = deps.isStaff ? await deps.isStaff(user.uid, user.email, user.emailVerified) : Boolean(staffRecord);
  const follower=await env.DB.prepare("SELECT 1 FROM follows WHERE follower_uid=? AND following_uid=?").bind(user.uid,target).first();
  const friend=await env.DB.prepare("SELECT 1 FROM friendships WHERE (user_a=? AND user_b=?) OR (user_a=? AND user_b=?)").bind(user.uid,target,target,user.uid).first();
  const match=await env.DB.prepare("SELECT 1 FROM match_participants a JOIN match_participants b ON a.match_id=b.match_id JOIN matches m ON m.id=a.match_id WHERE a.user_uid=? AND b.user_uid=? AND m.conversation_type='MATCH' LIMIT 1").bind(user.uid,target).first();
