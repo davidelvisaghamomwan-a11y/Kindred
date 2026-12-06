@@ -1229,7 +1229,6 @@ private fun MainKindredApp(
                                         unreadMessageCount = unreadInboxCount,
                                         incomingNotificationCount = activityBadgeCount,
                                         profilesByUid = profilesByUid,
-                                        isModerator = isAdminUser,
                                         onModeratorDeleteFeedPost = { post, reason, details ->
                                             viewModel.moderatorDeleteFeedPost(post, reason, details)
                                         },
@@ -2312,15 +2311,6 @@ private fun MainKindredApp(
                                         },
                                         onSubmitSelfie = { selfieDataUrl, onDone ->
                                             viewModel.submitVerificationSelfie(selfieDataUrl, onDone)
-                                        },
-                                        onActivateSubscription = { plan, priceDisplay, purchaseToken, orderId, onDone ->
-                                            viewModel.activateBlueTickSubscription(
-                                                plan = plan,
-                                                priceDisplay = priceDisplay,
-                                                purchaseToken = purchaseToken,
-                                                orderId = orderId,
-                                                onDone = onDone
-                                            )
                                         },
                                         onStatusMessage = { msg ->
                                             viewModel.postStatusMessage(msg)
