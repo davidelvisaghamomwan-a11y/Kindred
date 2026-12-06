@@ -121,11 +121,10 @@ internal fun parseD1ReelsPayload(
 
 object FeedAndDiscoveryConfig {
     /**
-     * Feature flag: Set to true once the Cloudflare Worker and KV binding are deployed.
-     * When false (default), automatically falls back to Firestore queries.
+     * Feature flag for authenticated D1 feed/reel reads. Keep disabled until the D1 data
+     * import and repository parity checks are complete; Firestore remains the safe fallback.
      */
     var useCloudflareFeedOffload: Boolean = false
-    var cloudflareWorkerBaseUrl: String = "https://api.kindred.worker.dev"
 }
 
 interface FeedAndDiscoveryDataSource {
