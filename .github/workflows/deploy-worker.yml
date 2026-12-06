@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - migration/d1-social-data
     paths:
       - 'worker/**'
       - '.github/workflows/deploy-worker.yml'
@@ -13,8 +14,32 @@ permissions:
   contents: read
 
 jobs:
+  worker-checks:
+    name: Worker type-check and unit tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+      - name: Install Worker dependencies
+        run: npm ci
+      - name: Type-check Worker
+        run: npm run typecheck
+      - name: Run Worker unit tests
+        run: npm test
+
   deploy-worker:
     name: Test & Deploy kindred-media-api
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: worker-checks
     runs-on: ubuntu-latest
     defaults:
       run:
