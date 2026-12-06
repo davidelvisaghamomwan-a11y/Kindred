@@ -37,7 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import com.example.model.KindredConstants
+import com.example.model.LocationOptions
 import com.example.ui.theme.CoralRose
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -53,7 +53,7 @@ fun CountryAndCitySelector(
     testTagPrefix: String = "profile"
 ) {
     var countryDropdownExpanded by remember { mutableStateOf(false) }
-    val suggestedCities = remember(country) { KindredConstants.citiesForCountry(country) }
+    val suggestedCities = remember(country) { LocationOptions.citiesForCountry(country) }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -89,13 +89,13 @@ fun CountryAndCitySelector(
 
             val filteredCountries = remember(country) {
                 val query = country.trim()
-                if (query.isBlank() || query in KindredConstants.COUNTRY_OPTIONS) {
-                    KindredConstants.COUNTRY_OPTIONS
+                if (query.isBlank() || query in LocationOptions.COUNTRY_OPTIONS) {
+                    LocationOptions.COUNTRY_OPTIONS
                 } else {
-                    val matches = KindredConstants.COUNTRY_OPTIONS.filter {
+                    val matches = LocationOptions.COUNTRY_OPTIONS.filter {
                         it.contains(query, ignoreCase = true)
                     }
-                    matches.ifEmpty { KindredConstants.COUNTRY_OPTIONS }
+                    matches.ifEmpty { LocationOptions.COUNTRY_OPTIONS }
                 }
             }
 
@@ -108,7 +108,7 @@ fun CountryAndCitySelector(
                         text = { Text(option) },
                         onClick = {
                             onCountryChange(option)
-                            val optionCities = KindredConstants.citiesForCountry(option)
+                            val optionCities = LocationOptions.citiesForCountry(option)
                             if (optionCities.isNotEmpty() && cityLabel !in optionCities) {
                                 onCityChange(optionCities.first())
                             }
