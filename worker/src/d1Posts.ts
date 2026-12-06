@@ -28,6 +28,13 @@ export function d1PostVisibilityAllowed(level: unknown, follower: boolean, isSta
   if (normalized === "FOLLOWERS_ONLY" || normalized === "FRIENDS_ONLY" || normalized === "MATCHES_AND_FRIENDS") return follower;
   return false;
 }
+export function parseD1PostCursor(rawCursor: string | null): { createdAt: string | null; id: string | null } {
+  if (!rawCursor) return { createdAt: null, id: null };
+  if (rawCursor.length > 256) throw new HttpError(400, "INVALID_CURSOR", "Invalid feed cursor.");
+  const separator = rawCursor.lastIndexOf("|");
+  if (separator <= 0 || separator === rawCursor.length - 1) throw new HttpError(400, "INVALID_CURSOR", "Invalid feed cursor.");
+  return { createdAt: rawCursor.slice(0, separator), id: rawCursor.slice(separator + 1) };
+}
 export function isValidD1PostStorageKey(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 1024 &&
     !value.startsWith("/") && !value.includes("..") && !/^https?:\/\//i.test(value) &&
@@ -155,16 +162,9 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
     const limit = Math.max(1, Math.min(50, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 20));
     const authorUid = url.searchParams.get("authorUid")?.trim() || null;
     if (authorUid && authorUid.length > 128) throw new HttpError(400, "INVALID_AUTHOR", "Invalid author identifier.");
-    const rawCursor = url.searchParams.get("before");
-    if (rawCursor && rawCursor.length > 256) throw new HttpError(400, "INVALID_CURSOR", "Invalid feed cursor.");
-    let cursorAt: string | null = null;
-    let cursorId: string | null = null;
-    if (rawCursor) {
-      const separator = rawCursor.lastIndexOf("|");
-      if (separator <= 0 || separator === rawCursor.length - 1) throw new HttpError(400, "INVALID_CURSOR", "Invalid feed cursor.");
-      cursorAt = rawCursor.slice(0, separator);
-      cursorId = rawCursor.slice(separator + 1);
-    }
+    const cursor = parseD1PostCursor(url.searchParams.get("before"));
+    const cursorAt = cursor.createdAt;
+    const cursorId = cursor.id;
     const authorFilter = authorUid ? "author_uid=? AND " : "";
     const rows = await db.prepare(
       `SELECT id,author_uid,test_community_id,created_at,payload FROM posts WHERE ${isReelRoute ? "media_type='VIDEO' AND " : ""}${authorFilter}(? IS NULL OR created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC,id DESC LIMIT ?`
