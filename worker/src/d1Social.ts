@@ -2,12 +2,12 @@ import { extractBearerToken, verifyFirebaseIdToken } from "./firebaseAuth.ts";
 import { HttpError } from "./types.ts";
 import type { Env, VerifiedFirebaseUser } from "./types.ts";
 
-interface AuthDeps { nowMs: number; nowSec?: number; fetcher?: typeof fetch; overrideKeyByKid?: (kid: string) => Promise<CryptoKey | null>; }
+interface AuthDeps { nowMs: number; nowSec?: () => number; fetcher?: typeof fetch; overrideKeyByKid?: (kid: string) => Promise<CryptoKey | null>; }
 const FIELDS = ["displayName","age","dateOfBirth","gender","bio","cityLabel","country","coarseLatitude","coarseLongitude","geohash","geohash3","geohash4","interests","photoDataUrl","photoStoragePath","profilePhotos","photoStoragePaths","avatarSeed","discoverable","profileCompleted","suspended","hideOnlineStatus","photosVisibility","videosVisibility","infoVisibility","username","usernameChangeMonth","usernameChangesInMonth","pronouns","profileLink","pageInfo","category","isVerified","verifiedTier","isTestAccount","testCommunityId","pinnedPostIds"];
 function reply(body: unknown, status=200) { return new Response(JSON.stringify(body), {status,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}}); }
 async function auth(request: Request, env: Env, deps: AuthDeps): Promise<VerifiedFirebaseUser> {
  if (!env.FIREBASE_PROJECT_ID?.trim()) throw new HttpError(500,"SERVER_MISCONFIGURED","Firebase project is not configured.");
- return verifyFirebaseIdToken(extractBearerToken(request),{projectId:env.FIREBASE_PROJECT_ID,nowSec:deps.nowSec,fetcher:deps.fetcher,overrideKeyByKid:deps.overrideKeyByKid});
+ return verifyFirebaseIdToken(extractBearerToken(request),{projectId:env.FIREBASE_PROJECT_ID,nowSec:deps.nowSec?.(),fetcher:deps.fetcher,overrideKeyByKid:deps.overrideKeyByKid});
 }
 function allowed(level: unknown, follower: boolean, friend: boolean, match: boolean): boolean {
  const v=typeof level==="string"?level.toUpperCase():"EVERYONE";
