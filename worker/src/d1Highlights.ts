@@ -48,8 +48,8 @@ async function auth(request:Request,env:Env,deps:HighlightDeps):Promise<Verified
   if(!env.FIREBASE_PROJECT_ID?.trim()) throw new HttpError(500,"SERVER_MISCONFIGURED","Firebase project is not configured.");
   return verifyFirebaseIdToken(extractBearerToken(request),{projectId:env.FIREBASE_PROJECT_ID,nowSec:deps.nowSec?.(),fetcher:deps.fetcher,overrideKeyByKid:deps.overrideKeyByKid});
 }
-async function canReadOwner(db:D1Database,viewer:string,owner:string):Promise<boolean>{
-  if(viewer===owner) return true;
+async function canReadOwner(db:D1Database,viewer:string,owner:string,staff=false):Promise<boolean>{
+  if(viewer===owner||staff) return true;
   const blocked=await db.prepare("SELECT 1 FROM blocks WHERE (blocker_uid=? AND blocked_uid=?) OR (blocker_uid=? AND blocked_uid=?) LIMIT 1").bind(viewer,owner,owner,viewer).first();
   if(blocked) return false;
   const profile=await db.prepare("SELECT photos_visibility,videos_visibility,info_visibility,discoverable,suspended,test_community_id FROM public_profiles WHERE uid=?").bind(owner).first<{photos_visibility:string;videos_visibility:string;info_visibility:string;discoverable:number;suspended:number;test_community_id:string|null}>();
@@ -65,6 +65,7 @@ async function canReadOwner(db:D1Database,viewer:string,owner:string):Promise<bo
 export async function handleD1HighlightRequest(request:Request,env:Env,deps:HighlightDeps):Promise<Response>{
   if(!env.DB) throw new HttpError(503,"D1_NOT_CONFIGURED","D1 database binding DB is not available.");
   const user=await auth(request,env,deps),db=env.DB,url=new URL(request.url),path=url.pathname,method=request.method.toUpperCase();
+  const staff=deps.isAdmin?await deps.isAdmin(user.uid,user.email,user.emailVerified):false;
   if(path==="/v1/highlights"&&method==="POST"){
     const body=await request.json().catch(()=>null) as Record<string,unknown>|null;
     if(!body||typeof body!=="object"||Array.isArray(body)) throw new HttpError(400,"INVALID_BODY","A highlight object is required.");
@@ -89,7 +90,7 @@ export async function handleD1HighlightRequest(request:Request,env:Env,deps:High
   if(path==="/v1/highlights"&&method==="GET"){
     const owner=url.searchParams.get("authorUid")?.trim()||user.uid;
     if(owner.length>128) throw new HttpError(400,"INVALID_AUTHOR","Invalid highlight owner.");
-    if(!await canReadOwner(db,user.uid,owner)) throw new HttpError(404,"NOT_FOUND","Highlights not found.");
+    if(!await canReadOwner(db,user.uid,owner,staff)) throw new HttpError(404,"NOT_FOUND","Highlights not found.");
     const rows=await db.prepare("SELECT id,owner_uid,created_at,payload FROM story_highlights WHERE owner_uid=? ORDER BY created_at DESC LIMIT 100").bind(owner)
       .all<{id:string;owner_uid:string;created_at:string;payload:string}>();
     return json({ok:true,highlights:rows.results.map(row=>({id:row.id,...parse(row.payload),createdAt:row.created_at}))});
@@ -102,12 +103,11 @@ export async function handleD1HighlightRequest(request:Request,env:Env,deps:High
     .first<{id:string;owner_uid:string;created_at:string;payload:string}>();
   if(!row) throw new HttpError(404,"NOT_FOUND","Highlight not found.");
   if(method==="GET"){
-    if(!await canReadOwner(db,user.uid,row.owner_uid)) throw new HttpError(404,"NOT_FOUND","Highlight not found.");
+    if(!await canReadOwner(db,user.uid,row.owner_uid,staff)) throw new HttpError(404,"NOT_FOUND","Highlight not found.");
     return json({ok:true,highlight:{id:row.id,...parse(row.payload),createdAt:row.created_at}});
   }
   if(row.owner_uid!==user.uid){
-    const admin=deps.isAdmin?await deps.isAdmin(user.uid,user.email,user.emailVerified):false;
-    if(!admin) throw new HttpError(403,"FORBIDDEN","Only the owner or an administrator can manage this highlight.");
+    if(!staff) throw new HttpError(403,"FORBIDDEN","Only the owner or an administrator can manage this highlight.");
   }
   if(method==="DELETE"){
     await db.prepare("DELETE FROM story_highlights WHERE id=?").bind(id).run();
