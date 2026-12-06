@@ -20,10 +20,10 @@ export function serializeD1Profile(profile: Record<string,unknown>): string {
 // D1 stores metadata only. Reject legacy inline image payloads rather than persisting
 // base64 media in the relational database; callers must upload media to R2 first.
 
-const containsInlineMedia = (value: unknown, key = ""): boolean => {
+const containsInlineMedia = (value: unknown): boolean => {
  if (typeof value === "string") return /^data:[^,]*;base64,/i.test(value.trim());
- if (Array.isArray(value)) return value.some(item => containsInlineMedia(item,key));
- if (value && typeof value === "object") return Object.entries(value as Record<string,unknown>).some(([childKey,child]) => containsInlineMedia(child,childKey));
+ if (Array.isArray(value)) return value.some(item => containsInlineMedia(item));
+ if (value && typeof value === "object") return Object.values(value as Record<string,unknown>).some(child => containsInlineMedia(child));
  return false;
 };
 if (containsInlineMedia(profile)) throw new HttpError(413,"INLINE_MEDIA_NOT_ALLOWED","Upload profile images to Cloudflare R2 before saving the profile.");
