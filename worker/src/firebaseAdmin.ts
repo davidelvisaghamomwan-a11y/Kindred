@@ -568,10 +568,6 @@ export function getAllowedAdminEmails(env: Env): Set<string> {
   return new Set(emails);
 }
 
-export async function hasAdminRecord(backend: FirebaseAdminBackend, uid: string): Promise<boolean> {
-  return Boolean(await backend.getDocument(`admins/${uid}`));
-}
-
 export async function hasAdminOrModeratorRecord(backend: FirebaseAdminBackend, uid: string): Promise<boolean> {
   // Firestore security rules treat moderators and admins as privileged staff.
   // Keep the Worker gate consistent with that policy during the D1 migration.
