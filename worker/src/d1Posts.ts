@@ -101,9 +101,14 @@ async function canReadAuthor(db: D1Database, viewerUid: string, authorUid: strin
   const follower = Boolean(await db.prepare("SELECT 1 FROM follows WHERE follower_uid=? AND following_uid=?").bind(viewerUid, authorUid).first());
   return d1PostVisibilityAllowed(isPrivate || profile.discoverable === 0 ? "FOLLOWERS_ONLY" : "EVERYONE", follower, isStaff);
 }
-async function canReadPost(db: D1Database, viewerUid: string, post: { author_uid: string; test_community_id?: string | null }, isStaff: boolean): Promise<boolean> {
+async function canReadPost(db: D1Database, viewerUid: string, post: { author_uid: string; test_community_id?: string | null; visibility?: string }, isStaff: boolean): Promise<boolean> {
   if (isStaff) return true;
   if (await blocked(db, viewerUid, post.author_uid)) return false;
+  if (post.visibility && post.visibility !== "PUBLIC" && post.visibility !== "FOLLOWERS_ONLY") return false;
+  if (post.visibility === "FOLLOWERS_ONLY" && viewerUid !== post.author_uid) {
+    const follower = await db.prepare("SELECT 1 FROM follows WHERE follower_uid=? AND following_uid=?").bind(viewerUid,post.author_uid).first();
+    if (!follower) return false;
+  }
   if (!await canReadAuthor(db, viewerUid, post.author_uid, isStaff)) return false;
   if (post.test_community_id) {
     const member = await db.prepare("SELECT 1 FROM test_community_members WHERE community_id=? AND user_uid=?").bind(post.test_community_id, viewerUid).first();
@@ -167,8 +172,8 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
     const cursorId = cursor.id;
     const authorFilter = authorUid ? "author_uid=? AND " : "";
     const rows = await db.prepare(
-      `SELECT id,author_uid,test_community_id,created_at,payload FROM posts WHERE ${isReelRoute ? "media_type='VIDEO' AND " : ""}${authorFilter}(? IS NULL OR created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC,id DESC LIMIT ?`
-    ).bind(...(authorUid ? [authorUid] : []), cursorAt, cursorAt, cursorAt, cursorId, limit + 1).all<{id:string;author_uid:string;test_community_id:string|null;created_at:string;payload:string}>();
+      `SELECT id,author_uid,test_community_id,visibility,created_at,payload FROM posts WHERE ${isReelRoute ? "media_type='VIDEO' AND " : ""}${authorFilter}(? IS NULL OR created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC,id DESC LIMIT ?`
+    ).bind(...(authorUid ? [authorUid] : []), cursorAt, cursorAt, cursorAt, cursorId, limit + 1).all<{id:string;author_uid:string;test_community_id:string|null;visibility:string;created_at:string;payload:string}>();
     const posts = [];
     for (const row of rows.results.slice(0, limit)) {
       if (!await canReadPost(db, user.uid, row, isStaff)) continue;
@@ -187,8 +192,8 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
   const action = match[3] ?? "";
   const commentId = match[4] ? decodeURIComponent(match[4]) : "";
   const nestedAction = match[5] ?? "";
-  const post = await db.prepare("SELECT id,author_uid,test_community_id,created_at,payload FROM posts WHERE id=?").bind(postId)
-    .first<{id:string;author_uid:string;test_community_id:string|null;created_at:string;payload:string}>();
+  const post = await db.prepare("SELECT id,author_uid,test_community_id,visibility,created_at,payload FROM posts WHERE id=?").bind(postId)
+    .first<{id:string;author_uid:string;test_community_id:string|null;visibility:string;created_at:string;payload:string}>();
   if (!post) throw new HttpError(404, "NOT_FOUND", "Post not found.");
   if (!await canReadPost(db, user.uid, post, isStaff)) throw new HttpError(404, "NOT_FOUND", "Post not found.");
 
