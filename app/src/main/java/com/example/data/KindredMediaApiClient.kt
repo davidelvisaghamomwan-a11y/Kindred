@@ -53,7 +53,8 @@ data class WorkerHealthStatus(
     val publicBucketBound: Boolean,
     val privateBucketBound: Boolean,
     val cloudinaryConfigured: Boolean,
-    val signingConfigured: Boolean
+    val signingConfigured: Boolean,
+    val d1DatabaseBound: Boolean = false
 )
 
 class WorkerMediaException(
@@ -112,10 +113,80 @@ class KindredMediaApiClient(
                         publicBucketBound = json.optBoolean("publicBucketBound", false),
                         privateBucketBound = json.optBoolean("privateBucketBound", false),
                         cloudinaryConfigured = json.optBoolean("cloudinaryConfigured", false),
-                        signingConfigured = json.optBoolean("signingConfigured", false)
+                        signingConfigured = json.optBoolean("signingConfigured", false),
+                        d1DatabaseBound = json.optBoolean("d1DatabaseBound", false)
                     )
                 }
             }
+        }
+    }
+
+
+    /**
+     * Fetches a profile through the authenticated D1 API. Profile visibility and relationship
+     * authorization are enforced by the Worker, never by client-side filtering.
+     */
+    suspend fun fetchD1Profile(
+        profileUid: String,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val uid = profileUid.trim()
+        if (uid.isBlank()) return@withContext Result.failure(IllegalArgumentException("Profile user ID is empty."))
+        val baseUrl = runCatching { requireConfiguredBaseUrl() }.getOrElse { return@withContext Result.failure(it) }
+        try {
+            val result = withTimeout(timeoutMs) {
+                executeWithAuthAndRetry(maxAttempts = 3) { token ->
+                    val encodedUid = URLEncoder.encode(uid, "UTF-8")
+                    val request = Request.Builder()
+                        .url(KindredMediaConfig.buildEndpoint(baseUrl, "/v1/profile/$encodedUid"))
+                        .header("Authorization", "Bearer $token")
+                        .get()
+                        .build()
+                    executeCall(request).use { response ->
+                        val bodyText = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) throw parseWorkerError(response.code, bodyText)
+                        JSONObject(bodyText)
+                    }
+                }
+            }
+            Result.success(result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Saves the signed-in user's public profile through the authenticated D1 API.
+     * The Worker derives the owner UID from the verified Firebase ID token.
+     */
+    suspend fun saveD1MyProfile(
+        profile: JSONObject,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val baseUrl = runCatching { requireConfiguredBaseUrl() }.getOrElse { return@withContext Result.failure(it) }
+        try {
+            val result = withTimeout(timeoutMs) {
+                executeWithAuthAndRetry(maxAttempts = 3) { token ->
+                    val body = profile.toString().toRequestBody(JSON_MEDIA_TYPE)
+                    val request = Request.Builder()
+                        .url(KindredMediaConfig.buildEndpoint(baseUrl, "/v1/profile/me"))
+                        .header("Authorization", "Bearer $token")
+                        .put(body)
+                        .build()
+                    executeCall(request).use { response ->
+                        val bodyText = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) throw parseWorkerError(response.code, bodyText)
+                        JSONObject(bodyText)
+                    }
+                }
+            }
+            Result.success(result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
