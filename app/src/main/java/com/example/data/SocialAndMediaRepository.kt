@@ -3491,7 +3491,6 @@ class SocialAndMediaRepository(
             "userId" to uid,
             "phoneVerified" to (existing?.phoneVerified ?: false),
             "selfieCaptured" to (existing?.selfieCaptured ?: false),
-            "paymentStatus" to (existing?.paymentStatus?.takeIf { it in listOf("NONE", "ACTIVE", "EXPIRED") } ?: "NONE"),
             "verificationStatus" to (existing?.verificationStatus?.takeIf { it in listOf("UNVERIFIED", "IN_PROGRESS", "VERIFIED") } ?: "UNVERIFIED"),
             "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -3500,15 +3499,6 @@ class SocialAndMediaRepository(
         existing?.selfieDataUrl?.takeIf { it.isNotBlank() }?.let { map["selfieDataUrl"] = it }
         existing?.selfieStoragePath?.takeIf { it.isNotBlank() }?.let { map["selfieStoragePath"] = it }
         existing?.selfieCapturedAt?.let { map["selfieCapturedAt"] = it }
-        existing?.planId?.takeIf { it.isNotBlank() }?.let { map["planId"] = it }
-        existing?.planTitle?.takeIf { it.isNotBlank() }?.let { map["planTitle"] = it.take(60) }
-        existing?.planPriceDisplay?.takeIf { it.isNotBlank() }?.let { map["planPriceDisplay"] = it.take(40) }
-        existing?.billingProductId?.takeIf { it.isNotBlank() }?.let { map["billingProductId"] = it.take(80) }
-        existing?.billingPurchaseToken?.takeIf { it.isNotBlank() }?.let { map["billingPurchaseToken"] = it.take(512) }
-        existing?.billingOrderId?.takeIf { it.isNotBlank() }?.let { map["billingOrderId"] = it.take(128) }
-        if ((existing?.paidUntilMs ?: 0L) > 0L) {
-            map["paidUntilMs"] = existing!!.paidUntilMs
-        }
         return map
     }
 
@@ -3587,107 +3577,6 @@ class SocialAndMediaRepository(
         }
     }
 
-    suspend fun activateBlueTickSubscription(
-        userId: String,
-        plan: BlueTickPlan,
-        priceDisplay: String,
-        purchaseToken: String,
-        orderId: String
-    ): Result<Unit> {
-        val cleanUid = userId.trim()
-        if (cleanUid.isBlank()) return Result.failure(IllegalArgumentException("User ID missing."))
-        var docPath = "users/$cleanUid/verifications/current"
-        return try {
-            val uid = requireUserId()
-            if (uid != cleanUid) {
-                return Result.failure(SecurityException("Cannot activate verification for another user."))
-            }
-            val isAdmin = checkIsAdmin(auth.currentUser?.email)
-            if (!isAdmin && (purchaseToken.isBlank() || orderId.isBlank())) {
-                return Result.failure(IllegalArgumentException("Google Play purchase token is required for subscription activation."))
-            }
-            val verifRef = verificationDocRef(uid)
-            val existingSnap = runCatching { verifRef.get(Source.SERVER).await() }
-                .getOrElse { verifRef.get(Source.DEFAULT).await() }
-            val existing = if (existingSnap.exists()) existingSnap.toObjectSafe<ProfileVerificationRecord>() else null
-            if (existing == null || !existing.phoneVerified || !existing.selfieCaptured) {
-                return Result.failure(
-                    IllegalStateException("Complete phone verification and live selfie capture before activating your Blue Tick.")
-                )
-            }
-
-            val pubRef = db.collection("publicProfiles").document(uid)
-            docPath = pubRef.path
-            val pubSnap = runCatching { pubRef.get(Source.SERVER).await() }
-                .getOrElse { pubRef.get(Source.DEFAULT).await() }
-            val existingPublic = pubSnap.toObjectSafe<PublicProfile>()
-                ?: return Result.failure(IllegalStateException("Complete your profile setup before activating verification."))
-
-            val batch = db.batch()
-            val payload = buildBaseVerificationPayload(uid, existing)
-            val nowMs = System.currentTimeMillis()
-            val paidUntil = nowMs + plan.durationMs
-            payload["planId"] = plan.planId
-            payload["planTitle"] = if (isAdmin) "Moderator Verified (Free)" else plan.title.take(60)
-            payload["planPriceDisplay"] = if (isAdmin) "Free" else priceDisplay.ifBlank { plan.defaultPriceDisplay }.take(40)
-            payload["billingProductId"] = if (isAdmin) "moderator_free" else plan.productId.take(80)
-            payload["billingPurchaseToken"] = if (isAdmin) "MODERATOR_AUTO_VERIFIED" else purchaseToken.take(512)
-            payload["billingOrderId"] = if (isAdmin) "MODERATOR_FREE" else orderId.take(128)
-            payload["paymentStatus"] = if (isAdmin) "MODERATOR_VERIFIED" else "ACTIVE"
-            // Paid plans are reviewed by an admin; only the moderator path auto-approves.
-            payload["verificationStatus"] = if (isAdmin) "VERIFIED" else "IN_PROGRESS"
-            payload["paidUntilMs"] = paidUntil
-            payload["updatedAt"] = FieldValue.serverTimestamp()
-
-            batch.set(verifRef, payload)
-            if (isAdmin) {
-                batch.update(
-                    pubRef,
-                    mapOf(
-                        "isVerified" to true,
-                        "verifiedTier" to plan.tier,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-
-                // Sync existing GeoCells so the verified badge shows up in Explore & Nearby too.
-                listOf(existingPublic.geohash3, existingPublic.geohash4)
-                    .filter { it.length in 3..6 }
-                    .distinct()
-                    .forEach { cellId ->
-                        val cellRef = db.collection("geoCells").document(cellId).collection("profiles").document(uid)
-                        val cellSnap = runCatching { cellRef.get(Source.DEFAULT).await() }.getOrNull()
-                        if (cellSnap != null && cellSnap.exists()) {
-                            batch.update(
-                                cellRef,
-                                mapOf(
-                                    "isVerified" to true,
-                                    "verifiedTier" to plan.tier,
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                )
-                            )
-                        }
-                    }
-            }
-
-            batch.commit().await()
-            if (isAdmin) {
-                writeAdminActivityLog(
-                    action = "GRANT_VERIFICATION",
-                    targetUid = uid,
-                    contentType = "MEMBER",
-                    reason = "Moderator Verified (Free)"
-                )
-            }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docPath)
-            Result.failure(e)
-        }
-    }
-
     suspend fun adminSetUserVerification(
         targetUserId: String,
         verified: Boolean,
@@ -3734,7 +3623,6 @@ class SocialAndMediaRepository(
                     verifRef,
                     mapOf(
                         "verificationStatus" to if (verified) "VERIFIED" else "REVOKED",
-                        "paymentStatus" to if (verified) "ACTIVE" else "EXPIRED",
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
