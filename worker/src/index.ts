@@ -2,6 +2,7 @@ import { handleD1ProfileRequest } from "./d1Social.ts";
 import { handleD1PostRequest } from "./d1Posts.ts";
 import { handleD1StoryRequest, purgeExpiredD1Stories } from "./d1Stories.ts";
 import { handleD1HighlightRequest } from "./d1Highlights.ts";
+import { handleFirestoreMigrationRequest } from "./firestoreMigration.ts";
 import {
   deletePublicMediaFromCloudinary,
   getCloudinaryConfig,
@@ -722,6 +723,15 @@ export async function handleRequest(
       await verifyAdminRequest(request, env, backend, deps);
       await refreshFeedSnapshots(env, backend);
       return jsonResponse({ ok: true, message: "Feed snapshots refreshed in KV" });
+    }
+
+    if (path.startsWith("/admin/firestore-migration/")) {
+      const backend = new HttpFirebaseAdminBackend(env, {
+        fetcher: deps.fetcher,
+        nowSec: deps.nowSec,
+      });
+      await verifyAdminRequest(request, env, backend, deps);
+      return await handleFirestoreMigrationRequest(request, env, backend);
     }
 
     if (path.startsWith("/admin/test-community/")) {
