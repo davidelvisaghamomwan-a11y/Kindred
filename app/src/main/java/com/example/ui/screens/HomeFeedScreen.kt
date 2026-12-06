@@ -235,6 +235,7 @@ fun HomeFeedScreen(
     onDeleteStory: (String) -> Unit = {},
     resolveStoryVideoFile: suspend (StoryItem) -> Result<File> = { Result.failure(IllegalStateException("Unavailable")) },
     onReplyToStory: (authorUid: String, replyText: String) -> Unit = { _, _ -> },
+    onAddStoryComment: (storyId: String, commentText: String, onDone: (Boolean) -> Unit) -> Unit = { _, _, done -> done(false) },
     onOpenVideoFeed: () -> Unit = {},
     onCreateStory: (() -> Unit)? = null,
     suggestedProfiles: List<DiscoveryCandidate> = emptyList(),
@@ -1110,6 +1111,7 @@ fun HomeFeedScreen(
             onDeleteStory = onDeleteStory,
             onOpenAuthorProfile = onOpenUserProfileById,
             onReplyToStory = onReplyToStory,
+            onAddStoryComment = onAddStoryComment,
             isModerator = isModerator,
             onModeratorDeleteStory = onModeratorDeleteStory,
             onDismiss = { activeStoryIndex = null }

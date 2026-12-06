@@ -1242,6 +1242,9 @@ private fun MainKindredApp(
                                         onReplyToStory = { authorUid, replyText ->
                                             viewModel.replyToStory(authorUid, replyText)
                                         },
+                                        onAddStoryComment = { storyId, commentText, onDone ->
+                                            viewModel.addStoryComment(storyId, commentText, onDone)
+                                        },
                                         onOpenActivity = {
                                             navigateToTab(ROUTE_ACTIVITY)
                                         },

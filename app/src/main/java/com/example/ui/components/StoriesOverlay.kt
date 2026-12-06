@@ -479,6 +479,7 @@ fun StoryViewerDialog(
     onOpenAuthorProfile: (String) -> Unit,
     onReplyToStory: ((authorUid: String, replyText: String) -> Unit)? = null,
     onReplyToStoryWithReference: ((story: StoryItem, replyText: String) -> Unit)? = null,
+    onAddStoryComment: ((storyId: String, commentText: String, onDone: (Boolean) -> Unit) -> Unit)? = null,
     onToggleStoryLike: (storyId: String, currentlyLiked: Boolean) -> Unit = { _, _ -> },
     onReportStory: (StoryItem) -> Unit = {},
     isModerator: Boolean = false,
@@ -1189,7 +1190,7 @@ fun StoryViewerDialog(
                                 onValueChange = { replyDraft = it },
                                 placeholder = {
                                     Text(
-                                        "Send message",
+                                        if (onAddStoryComment != null) "Add a comment..." else "Send message",
                                         color = Color.White.copy(alpha = 0.7f)
                                     )
                                 },
@@ -1218,14 +1219,26 @@ fun StoryViewerDialog(
                                             return@IconButton
                                         }
                                         isSendingReply = true
-                                        try {
-                                            if (onReplyToStoryWithReference != null) onReplyToStoryWithReference.invoke(story, text) else onReplyToStory?.invoke(story.userId, text)
-                                            replyDraft = ""
-                                            feedbackPillMessage = "Reply sent"
-                                        } catch (e: Exception) {
-                                            feedbackPillMessage = e.localizedMessage ?: "Failed to send reply"
-                                        } finally {
-                                            isSendingReply = false
+                                        if (onAddStoryComment != null) {
+                                            onAddStoryComment.invoke(story.id, text) { success ->
+                                                isSendingReply = false
+                                                if (success) {
+                                                    replyDraft = ""
+                                                    feedbackPillMessage = "Comment posted"
+                                                } else {
+                                                    feedbackPillMessage = "Could not post comment"
+                                                }
+                                            }
+                                        } else {
+                                            try {
+                                                if (onReplyToStoryWithReference != null) onReplyToStoryWithReference.invoke(story, text) else onReplyToStory?.invoke(story.userId, text)
+                                                replyDraft = ""
+                                                feedbackPillMessage = "Reply sent"
+                                            } catch (e: Exception) {
+                                                feedbackPillMessage = e.localizedMessage ?: "Failed to send reply"
+                                            } finally {
+                                                isSendingReply = false
+                                            }
                                         }
                                     }
                                 },
@@ -1243,7 +1256,7 @@ fun StoryViewerDialog(
                                 } else {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.Send,
-                                        contentDescription = "Send Reply",
+                                        contentDescription = if (onAddStoryComment != null) "Post Comment" else "Send Reply",
                                         tint = if (replyDraft.isNotBlank()) Color(0xFF0095F6) else Color.White.copy(alpha = 0.45f),
                                         modifier = Modifier.size(22.dp)
                                     )
