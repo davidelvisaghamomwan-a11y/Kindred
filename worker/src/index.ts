@@ -4,7 +4,7 @@ import {
   getCloudinaryConfig,
   uploadPublicMediaToCloudinary,
 } from "./cloudinary.ts";
-import { hasAdminOrModeratorRecord, HttpFirebaseAdminBackend, verifyAdminRequest } from "./firebaseAdmin.ts";
+import { getAllowedAdminEmails, hasAdminOrModeratorRecord, HttpFirebaseAdminBackend, verifyAdminRequest } from "./firebaseAdmin.ts";
 import type { FirebaseAdminBackend } from "./firebaseAdmin.ts";
 import { extractBearerToken, verifyFirebaseIdToken } from "./firebaseAuth.ts";
 import { createSignedPrivateMediaUrl, verifySignedPrivateMediaParams } from "./signing.ts";
@@ -638,7 +638,10 @@ export async function handleRequest(
         overrideKeyByKid: deps.overrideKeyByKid,
         // Keep existing Firestore staff records authoritative until the staff
         // directory is explicitly migrated into D1.
-        isStaff: (uid) => hasAdminOrModeratorRecord(backend, uid),
+        isStaff: async (uid, email, emailVerified) => {
+          if (emailVerified && email && getAllowedAdminEmails(env).has(email.toLowerCase())) return true;
+          return hasAdminOrModeratorRecord(backend, uid);
+        },
       });
     }
 
