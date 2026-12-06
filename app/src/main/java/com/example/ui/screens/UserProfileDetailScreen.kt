@@ -98,6 +98,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.FeedComment
@@ -111,7 +112,6 @@ import com.example.model.UserPresence
 import com.example.model.VideoPost
 import com.example.model.VisibilityLevel
 import com.example.ui.components.HighlightViewerDialog
-import com.example.ui.components.PartnerPhotoGalleryDialog
 import com.example.ui.components.ProfileAvatarImage
 import com.example.ui.components.ProfilePostStreamDialog
 import com.example.ui.components.ReportUserDialog
@@ -214,14 +214,6 @@ fun UserProfileDetailScreen(
     val visibleVideos = remember(videos, canSeeVideos) {
         if (canSeeVideos) videos else emptyList()
     }
-    val galleryPhotos = remember(photos, userPosts, canSeePhotos) {
-        if (canSeePhotos) {
-            (photos + userPosts.flatMap { it.allPhotoUrls() }).distinct()
-        } else {
-            emptyList()
-        }
-    }
-
     val flag = profile.flagEmoji()
     val presenceDisplay = remember(presence, profile.hideOnlineStatus) {
         if (profile.hideOnlineStatus || presence?.hideOnlineStatus == true) null
@@ -230,14 +222,14 @@ fun UserProfileDetailScreen(
 
     val profileListState = rememberLazyListState()
     var selectedTabIndex by remember(profile.userId) { mutableIntStateOf(0) }
-    var galleryInitialIndex by remember(profile.userId) { mutableStateOf<Int?>(null) }
+    var showProfilePhoto by remember(profile.userId) { mutableStateOf(false) }
     var selectedFeedPost by remember(profile.userId) { mutableStateOf<FeedPost?>(null) }
     var selectedShowcaseVideo by remember(profile.userId) { mutableStateOf<ProfileVideoItem?>(null) }
 
     LaunchedEffect(profile.userId) {
         profileListState.scrollToItem(0)
         selectedTabIndex = 0
-        galleryInitialIndex = null
+        showProfilePhoto = false
         selectedFeedPost = null
         selectedShowcaseVideo = null
     }
@@ -258,7 +250,7 @@ fun UserProfileDetailScreen(
 
     LaunchedEffect(canSeePhotos, canSeeVideos, isPrivateLocked) {
         if (!canSeePhotos) {
-            galleryInitialIndex = null
+            showProfilePhoto = false
             if (selectedFeedPost?.mediaType != "VIDEO") {
                 selectedFeedPost = null
             }
@@ -523,9 +515,9 @@ fun UserProfileDetailScreen(
                                 )
                                 .padding(4.dp)
                                 .clip(CircleShape)
-                                .clickable(enabled = !isPrivateLocked) {
-                                    if (!isPrivateLocked && (photos.isNotEmpty() || visibleVideos.isNotEmpty())) {
-                                        galleryInitialIndex = 0
+                                .clickable(enabled = !isPrivateLocked && !profile.activeProfilePhotoUrl().isNullOrBlank()) {
+                                    if (!isPrivateLocked && !profile.activeProfilePhotoUrl().isNullOrBlank()) {
+                                        showProfilePhoto = true
                                     }
                                 }
                                 .testTag("user_detail_avatar_story_ring")
@@ -1267,17 +1259,30 @@ fun UserProfileDetailScreen(
         )
     }
 
-    // Photo Gallery Dialog when tapping the user's profile avatar
-    val startGalleryIdx = galleryInitialIndex
-    if (startGalleryIdx != null && (galleryPhotos.isNotEmpty() || visibleVideos.isNotEmpty())) {
-        PartnerPhotoGalleryDialog(
-            photos = galleryPhotos,
-            initialIndex = startGalleryIdx.coerceIn(0, (galleryPhotos.size + visibleVideos.size - 1).coerceAtLeast(0)),
-            partnerName = profile.displayName,
-            videos = visibleVideos,
-            resolveVideoFile = resolveVideoFile,
-            onDismiss = { galleryInitialIndex = null }
-        )
+    // The avatar opens only the current profile picture, never the album or post gallery.
+    if (showProfilePhoto && !isPrivateLocked && !profile.activeProfilePhotoUrl().isNullOrBlank()) {
+        Dialog(
+            onDismissRequest = { showProfilePhoto = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .clickable { showProfilePhoto = false }
+                    .testTag("user_detail_profile_photo_preview"),
+                contentAlignment = Alignment.Center
+            ) {
+                ProfileAvatarImage(
+                    photoDataUrl = profile.activeProfilePhotoUrl(),
+                    displayName = profile.displayName,
+                    seed = profile.avatarSeed,
+                    modifier = Modifier.fillMaxSize(),
+                    shape = RoundedCornerShape(0.dp),
+                    initialsFontSizeSp = 64
+                )
+            }
+        }
     }
 
     // Report User Dialog
