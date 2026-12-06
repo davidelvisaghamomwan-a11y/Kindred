@@ -624,6 +624,7 @@ export async function handleRequest(
         privateBucketBound: Boolean(env.KINDRED_PRIVATE),
         cloudinaryConfigured: Boolean(getCloudinaryConfig(env)),
         signingConfigured: Boolean(env.MEDIA_SIGNING_SECRET?.trim()),
+        d1DatabaseBound: Boolean(env.DB),
         testCommunityConfigured: isServiceAccountConfigured(env),
       });
     }
