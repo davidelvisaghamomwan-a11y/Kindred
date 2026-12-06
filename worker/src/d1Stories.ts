@@ -20,7 +20,9 @@ function parse(value: unknown): Record<string, unknown> {
 }
 export function isD1StoryStorageKey(uid: string, value: unknown): value is string {
   return typeof value === "string" && value.length <= 1024 && value.startsWith(`users/${uid}/stories/`) &&
-    !value.includes("..") && !value.includes("\\") && !value.startsWith("/") && !/^data:/i.test(value) && !/^https?:\/\//i.test(value);
+    !value.includes("..") && !value.includes("//") && !value.includes("\\") && !value.startsWith("/") &&
+    !/^data:/i.test(value) && !/^https?:\/\//i.test(value) &&
+    value.split("/").every(part => /^[A-Za-z0-9._-]+$/.test(part) && part !== "." && part !== "..");
 }
 export function d1StoryIsActive(expiresAtMs: unknown, nowMs: number): boolean {
   return typeof expiresAtMs === "number" && Number.isFinite(expiresAtMs) && expiresAtMs > nowMs;
@@ -113,7 +115,9 @@ export async function handleD1StoryRequest(request: Request, env: Env, deps: Sto
       if (!await canReadStory(db,user.uid,row,staff)) continue;
       const viewed = await db.prepare("SELECT 1 FROM story_views WHERE story_id=? AND viewer_uid=?").bind(row.id,user.uid).first();
       const liked = await db.prepare("SELECT 1 FROM story_likes WHERE story_id=? AND user_uid=?").bind(row.id,user.uid).first();
-      stories.push({id:row.id,...parse(row.payload),viewedByMe:Boolean(viewed),likedByMe:Boolean(liked),createdAt:row.created_at});
+      const views = await db.prepare("SELECT COUNT(*) AS count FROM story_views WHERE story_id=?").bind(row.id).first<{count:number}>();
+      const likes = await db.prepare("SELECT COUNT(*) AS count FROM story_likes WHERE story_id=?").bind(row.id).first<{count:number}>();
+      stories.push({id:row.id,...parse(row.payload),viewedByMe:Boolean(viewed),likedByMe:Boolean(liked),viewCount:Number(views?.count??0),likeCount:Number(likes?.count??0),createdAt:row.created_at});
     }
     return json({ok:true,stories});
   }
@@ -130,14 +134,16 @@ export async function handleD1StoryRequest(request: Request, env: Env, deps: Sto
 
   if (action === "view" && method === "POST") {
     await db.prepare("INSERT OR IGNORE INTO story_views(story_id,viewer_uid,viewed_at) VALUES(?,?,?)").bind(id,user.uid,iso(deps.nowMs)).run();
-    return json({ok:true,viewed:true});
+    const count = await db.prepare("SELECT COUNT(*) AS count FROM story_views WHERE story_id=?").bind(id).first<{count:number}>();
+    return json({ok:true,viewed:true,viewCount:Number(count?.count??0)});
   }
   if (action === "like" && method === "PUT") {
     const body = await request.json().catch(()=>null) as {liked?:unknown}|null;
     if (!body || typeof body.liked!=="boolean") throw new HttpError(400,"INVALID_BODY","A boolean liked value is required.");
     if (body.liked) await db.prepare("INSERT OR IGNORE INTO story_likes(story_id,user_uid,created_at) VALUES(?,?,?)").bind(id,user.uid,iso(deps.nowMs)).run();
     else await db.prepare("DELETE FROM story_likes WHERE story_id=? AND user_uid=?").bind(id,user.uid).run();
-    return json({ok:true,liked:body.liked});
+    const count = await db.prepare("SELECT COUNT(*) AS count FROM story_likes WHERE story_id=?").bind(id).first<{count:number}>();
+    return json({ok:true,liked:body.liked,likeCount:Number(count?.count??0)});
   }
   if (!action && method === "DELETE") {
     if (story.author_uid!==user.uid && !staff) throw new HttpError(403,"FORBIDDEN","Only the story owner or authorised staff can delete this story.");
