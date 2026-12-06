@@ -1057,4 +1057,32 @@ class KindredMediaApiClientTest {
         assertEquals(5, index.get())
     }
 
+
+    @Test
+    fun d1HighlightClientUsesAuthenticatedOwnerAndAdminRoutes() = runTest {
+        val expected = listOf(
+            "GET" to "/v1/highlights?authorUid=user%2Fone",
+            "POST" to "/v1/highlights",
+            "PUT" to "/v1/highlights/highlight-1",
+            "DELETE" to "/v1/highlights/highlight-1"
+        )
+        val index = AtomicInteger(0)
+        server.responder = { req ->
+            val route = expected[index.getAndIncrement()]
+            assertEquals(route.first, req.method)
+            assertEquals(route.second, req.path)
+            assertEquals("Bearer highlight-token", req.headers["authorization"])
+            TestHttpResponse(status = if (req.method == "POST") 201 else 200, body = """{"ok":true}""")
+        }
+        val client = KindredMediaApiClient(
+            baseUrlProvider = { server.baseUrl },
+            idTokenProvider = { "highlight-token" }
+        )
+        assertTrue(client.fetchD1Highlights(authorUid = "user/one").isSuccess)
+        assertTrue(client.createD1Highlight(org.json.JSONObject().put("title", "Trips")).isSuccess)
+        assertTrue(client.updateD1Highlight("highlight-1", org.json.JSONObject().put("title", "Travel")).isSuccess)
+        assertTrue(client.deleteD1Highlight("highlight-1").isSuccess)
+        assertEquals(4, index.get())
+    }
+
 }
