@@ -41,7 +41,7 @@ fun GiftBalanceCard(wallet: GiftWalletUiState, onClick: () -> Unit, modifier: Mo
             }
             Text(text = "${wallet.giftBalance} coins", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text(
-                text = "Available to request for withdrawal • ${wallet.pendingWithdrawalBalance} pending",
+                text = "Withdrawals coming soon • ${wallet.pendingWithdrawalBalance} pending",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -139,7 +139,7 @@ fun GiftWalletDialog(
                     Text("Pending withdrawal"); Text("${wallet.pendingWithdrawalBalance}", fontWeight = FontWeight.SemiBold)
                 }
                 Text(
-                    "Gift earnings are separate from coins you can spend. Withdrawal requests require verified identity and are reviewed by Kindred. Cash payouts are not connected yet.",
+                    "Gift earnings are separate from coins you can spend. Withdrawals are not available yet; future requests will require identity verification and moderator review. No cash payouts are currently sent.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
