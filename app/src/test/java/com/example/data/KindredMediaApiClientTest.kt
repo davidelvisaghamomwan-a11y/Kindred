@@ -1001,4 +1001,28 @@ class KindredMediaApiClientTest {
         assertEquals(2, index.get())
     }
 
+
+    @Test
+    fun d1ProfileGridAndSinglePostReadsUseEncodedAuthorAndPostIds() = runTest {
+        val expected = listOf(
+            "GET" to "/v1/posts?limit=20&authorUid=user%2Fone",
+            "GET" to "/v1/reels/reel%2Fone"
+        )
+        val index = AtomicInteger(0)
+        server.responder = { req ->
+            val route = expected[index.getAndIncrement()]
+            assertEquals(route.first, req.method)
+            assertEquals(route.second, req.path)
+            assertEquals("Bearer profile-grid-token", req.headers["authorization"])
+            TestHttpResponse(status = 200, body = """{"ok":true}""")
+        }
+        val client = KindredMediaApiClient(
+            baseUrlProvider = { server.baseUrl },
+            idTokenProvider = { "profile-grid-token" }
+        )
+        assertTrue(client.fetchD1Posts(authorUid = "user/one").isSuccess)
+        assertTrue(client.fetchD1Reel("reel/one").isSuccess)
+        assertEquals(2, index.get())
+    }
+
 }
