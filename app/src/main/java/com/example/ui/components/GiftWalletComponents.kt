@@ -167,6 +167,19 @@ fun GiftWalletDialog(
                         if (item.message.isNotBlank()) Text(item.message, style = MaterialTheme.typography.labelSmall)
                     }
                 }
+                if (wallet.withdrawals.isNotEmpty()) {
+                    Text("Withdrawal requests", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    wallet.withdrawals.take(5).forEach { withdrawal ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("${withdrawal.amountCoins} coins", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                withdrawal.status.replace('_', ' ').lowercase().replaceFirstChar(Char::uppercase),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
                 if (showWithdrawalForm) {
                     OutlinedTextField(
                         value = amountText,
