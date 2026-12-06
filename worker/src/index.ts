@@ -630,7 +630,7 @@ export async function handleRequest(
       });
     }
 
-    if (path.startsWith("/v1/posts")) {
+    if (path.startsWith("/v1/posts") || path.startsWith("/v1/reels")) {
       const backend = resolveAdminBackend(env, deps);
       return await handleD1PostRequest(request, env, {
         nowMs: deps.nowMs?.() ?? Date.now(),
