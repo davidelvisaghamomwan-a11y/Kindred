@@ -17,4 +17,5 @@ test("D1 story media keys must belong to the owner's stories folder", () => {
   assert.equal(isD1StoryStorageKey("u1", "https://cdn.example.test/story.jpg"), false);
   assert.equal(isD1StoryStorageKey("u1", "data:image/jpeg;base64,AAAA"), false);
   assert.equal(isD1StoryStorageKey("u1", "users/u1/stories/../secret.jpg"), false);
+  assert.equal(isD1StoryStorageKey("u1", "users/u1/stories//secret.jpg"), false);
 });
