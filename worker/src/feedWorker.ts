@@ -1,107 +1,43 @@
 import type { Env } from "./types.ts";
-import type { FirebaseAdminBackend, FirestoreDocument } from "./firebaseAdmin.ts";
+import type { FirebaseAdminBackend } from "./firebaseAdmin.ts";
 
-export async function handleFeedRequest(request: Request, env: Env): Promise<Response> {
-  const url = new URL(request.url);
-  const path = url.pathname;
-
+/**
+ * The previous KV feed snapshot contained unfiltered user posts and profiles and
+ * was publicly readable. Keep the optional Android offload on its Firestore
+ * fallback until an authenticated, per-viewer privacy-filtered D1 feed is ready.
+ */
+export async function handleFeedRequest(request: Request, _env: Env): Promise<Response> {
   const corsHeaders = {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization",
-    "Cache-Control": "public, max-age=60",
+    "Cache-Control": "no-store",
   };
 
   if (request.method === "OPTIONS") {
-    return new Response(null, { headers: corsHeaders });
+    return new Response(null, { status: 204, headers: corsHeaders });
   }
 
-  if (!env.FEED_KV) {
-    return new Response(JSON.stringify([]), {
-      status: 200,
-      headers: { "Content-Type": "application/json", ...corsHeaders },
-    });
-  }
-
-  try {
-    let kvKey = "feed_posts";
-    if (path.includes("/reels")) {
-      kvKey = "video_reels";
-    } else if (path.includes("/discovery")) {
-      kvKey = "discovery_profiles";
-    }
-
-    const cachedJson = await env.FEED_KV.get(kvKey);
-    if (!cachedJson) {
-      return new Response(JSON.stringify([]), {
-        status: 200,
-        headers: { "Content-Type": "application/json", ...corsHeaders },
-      });
-    }
-
-    return new Response(cachedJson, {
-      status: 200,
-      headers: { "Content-Type": "application/json", ...corsHeaders },
-    });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Internal Worker Error";
-    return new Response(JSON.stringify({ error: message }), {
-      status: 500,
-      headers: { "Content-Type": "application/json", ...corsHeaders },
-    });
-  }
+  return new Response(JSON.stringify({
+    ok: false,
+    error: "FEED_OFFLOAD_NOT_READY",
+    message: "The authenticated, privacy-filtered feed endpoint is not ready. Use the existing app fallback.",
+  }), {
+    status: 503,
+    headers: { "Content-Type": "application/json; charset=utf-8", ...corsHeaders },
+  });
 }
 
 /**
- * Periodically called (e.g. by scheduled cron) using the Worker's Firebase Admin
- * service account to snapshot public feed items, video reels, and discovery profiles
- * into FEED_KV without the Android client needing direct Firestore reads.
+ * Remove legacy unfiltered KV snapshots. This is intentionally a no-op when the
+ * KV binding is absent; the live feed continues through the existing Firestore
+ * repository until the D1 feed implementation has passed privacy tests.
  */
-export async function refreshFeedSnapshots(env: Env, backend: FirebaseAdminBackend): Promise<void> {
+export async function refreshFeedSnapshots(env: Env, _backend: FirebaseAdminBackend): Promise<void> {
   if (!env.FEED_KV) return;
-
-  try {
-    // 1. Snapshot Public Feed Posts
-    const feedDocs = await backend.runQuery({
-      collectionId: "feedPosts",
-      limit: 30,
-      orderByField: "createdAt",
-      orderDirection: "DESCENDING",
-    }).catch(() => [] as FirestoreDocument[]);
-
-    const feedPosts = feedDocs.map((doc) => ({
-      id: doc.id,
-      ...doc.data,
-    }));
-    await env.FEED_KV.put("feed_posts", JSON.stringify(feedPosts), { expirationTtl: 86400 });
-
-    // 2. Snapshot Public Video Reels
-    const reelDocs = await backend.runQuery({
-      collectionId: "videoPosts",
-      limit: 30,
-      orderByField: "createdAt",
-      orderDirection: "DESCENDING",
-    }).catch(() => [] as FirestoreDocument[]);
-
-    const videoReels = reelDocs.map((doc) => ({
-      id: doc.id,
-      ...doc.data,
-    }));
-    await env.FEED_KV.put("video_reels", JSON.stringify(videoReels), { expirationTtl: 86400 });
-
-    // 3. Snapshot Discoverable Profiles
-    const profileDocs = await backend.runQuery({
-      collectionId: "publicProfiles",
-      filters: [{ field: "discoverable", op: "EQUAL", value: true }],
-      limit: 30,
-    }).catch(() => [] as FirestoreDocument[]);
-
-    const discoveryProfiles = profileDocs.map((doc) => ({
-      userId: doc.id,
-      ...doc.data,
-    }));
-    await env.FEED_KV.put("discovery_profiles", JSON.stringify(discoveryProfiles), { expirationTtl: 86400 });
-  } catch (e) {
-    console.warn("refreshFeedSnapshots warning: unable to snapshot to KV", e);
-  }
+  await Promise.all([
+    env.FEED_KV.delete("feed_posts"),
+    env.FEED_KV.delete("video_reels"),
+    env.FEED_KV.delete("discovery_profiles"),
+  ]);
 }
