@@ -642,7 +642,7 @@ export async function handleRequest(
         // Existing Firestore policy grants this override to admins, not moderators.
         isAdmin: async (uid, email, emailVerified) => {
           if (emailVerified && email && getAllowedAdminEmails(env).has(email.toLowerCase())) return true;
-          return hasAdminRecord(backend, uid);
+          return hasAdminOrModeratorRecord(backend, uid);
         },
       });
     }
