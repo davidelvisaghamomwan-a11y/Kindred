@@ -88,9 +88,11 @@ async function canReadAuthor(db: D1Database, viewerUid: string, authorUid: strin
   if (!profile || profile.suspended === 1) return false;
   const isPrivate = profile.photos_visibility !== "EVERYONE" && profile.videos_visibility !== "EVERYONE" && profile.info_visibility !== "EVERYONE";
   if (!isPrivate && profile.discoverable !== 0) return true;
-  return Boolean(await db.prepare("SELECT 1 FROM follows WHERE follower_uid=? AND following_uid=?").bind(viewerUid, authorUid).first());
+  const follower = Boolean(await db.prepare("SELECT 1 FROM follows WHERE follower_uid=? AND following_uid=?").bind(viewerUid, authorUid).first());
+  return d1PostVisibilityAllowed(isPrivate || profile.discoverable === 0 ? "FOLLOWERS_ONLY" : "EVERYONE", follower, isStaff);
 }
 async function canReadPost(db: D1Database, viewerUid: string, post: { author_uid: string; test_community_id?: string | null }, isStaff: boolean): Promise<boolean> {
+  if (isStaff) return true;
   if (await blocked(db, viewerUid, post.author_uid)) return false;
   if (!await canReadAuthor(db, viewerUid, post.author_uid, isStaff)) return false;
   if (post.test_community_id) {
@@ -204,7 +206,7 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
     const payload = { postId, userId: user.uid, authorId: user.uid, authorName: String(author.displayName ?? "").slice(0,80), authorPhoto: typeof author.photoStoragePath === "string" ? author.photoStoragePath : null, text, likedByUids: [] };
     await db.batch([
       db.prepare("INSERT INTO comments(id,post_id,author_uid,created_at,payload) VALUES(?,?,?,?,?)").bind(id,postId,user.uid,now,JSON.stringify(payload)),
-      db.prepare("UPDATE posts SET updated_at=? WHERE id=?").bind(now,postId),
+      db.prepare("UPDATE posts SET updated_at=?,payload=json_set(payload,'$.commentCount',COALESCE(json_extract(payload,'$.commentCount'),0)+1) WHERE id=?").bind(now,postId),
     ]);
     return json({ ok: true, comment: { id, ...payload, createdAt: now } }, 201);
   }
