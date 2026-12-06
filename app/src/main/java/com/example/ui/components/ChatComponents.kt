@@ -1313,7 +1313,7 @@ internal fun PartnerProfileQuickSheet(
         }
     }
 
-    if (showProfilePhoto && profilePhoto.isNotBlank()) {
+    if (showProfilePhoto && profilePhoto?.isNotBlank() == true) {
         Dialog(
             onDismissRequest = { showProfilePhoto = false },
             properties = DialogProperties(usePlatformDefaultWidth = false)
