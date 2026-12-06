@@ -102,6 +102,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.FeedComment
 import com.example.model.FeedPost
+import com.example.model.GiftWalletUiState
 import com.example.model.ProfileVideoItem
 import com.example.model.PublicProfile
 import com.example.model.StoryHighlight
@@ -111,6 +112,7 @@ import com.example.model.UserPresence
 import com.example.model.VideoPost
 import com.example.model.VisibilityLevel
 import com.example.ui.components.HighlightViewerDialog
+import com.example.ui.components.GiftSendDialog
 import com.example.ui.components.PartnerPhotoGalleryDialog
 import com.example.ui.components.ProfileAvatarImage
 import com.example.ui.components.ProfilePostStreamDialog
@@ -160,6 +162,8 @@ fun UserProfileDetailScreen(
     onOpenMutualProfile: (PublicProfile) -> Unit = {},
     onOpenFollowersFollowing: (Int) -> Unit = {},
     onMessageClick: (PublicProfile) -> Unit,
+    giftWallet: GiftWalletUiState = GiftWalletUiState(),
+    onSendGift: (recipientUid: String, amountCoins: Long, message: String, onComplete: (Boolean, String?) -> Unit) -> Unit = { _, _, _, done -> done(false, "Gifting is not available right now.") },
     onToggleFollow: () -> Unit = {},
     onToggleLike: () -> Unit = {},
     onToggleFavorite: () -> Unit = {},
@@ -187,7 +191,28 @@ fun UserProfileDetailScreen(
 ) {
     val context = LocalContext.current
     val isOwner = profile.userId == currentUserId
+    var showGiftDialog by remember(profile.userId) { mutableStateOf(false) }
+    var giftSendError by remember(profile.userId) { mutableStateOf<String?>(null) }
     val isPrivateAccount = profile.isPrivateAccount()
+    if (showGiftDialog && !isOwner) {
+        GiftSendDialog(
+            recipientName = profile.displayName.ifBlank { "this member" },
+            availableCoins = giftWallet.coinBalance,
+            isSending = giftWallet.isSending,
+            error = giftSendError ?: giftWallet.error,
+            onDismiss = { if (!giftWallet.isSending) showGiftDialog = false },
+            onSend = { amount, message ->
+                onSendGift(profile.userId, amount, message) { success, error ->
+                    if (success) {
+                        showGiftDialog = false
+                        giftSendError = null
+                    } else {
+                        giftSendError = error
+                    }
+                }
+            }
+        )
+    }
     // Private accounts require an approved follow. Friendship alone never unlocks private media.
     val isPrivateLocked = !isOwner && isPrivateAccount && !isFollowing
     val friendAccess = isFriend && !isPrivateAccount
@@ -612,6 +637,23 @@ fun UserProfileDetailScreen(
                                 color = MaterialTheme.colorScheme.onBackground,
                                 modifier = Modifier.padding(top = 2.dp)
                             )
+                        }
+
+                        // Gift button belongs directly beneath another member's bio.
+                        if (!isOwner) {
+                            OutlinedButton(
+                                onClick = {
+                                    giftSendError = null
+                                    showGiftDialog = true
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp)
+                                    .testTag("user_detail_gift_button"),
+                                shape = RoundedCornerShape(9.dp)
+                            ) {
+                                Text("🎁 Gift")
+                            }
                         }
 
                         // Mutual Followers Row
