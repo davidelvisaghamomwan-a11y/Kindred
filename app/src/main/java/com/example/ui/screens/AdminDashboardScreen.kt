@@ -643,7 +643,7 @@ fun AdminDashboardScreen(
                                     val memberName = member?.displayName?.takeIf { it.isNotBlank() } ?: record.userId
                                     val isCurrentlyVerified = member?.isVerified == true || record.verificationStatus == "VERIFIED"
                                     val resolvedTier = member?.verifiedTier?.takeIf { it.isNotBlank() }
-                                        ?: BlueTickPlan.fromPlanId(record.planId).tier
+                                        ?: BlueTickPlan.MONTHLY_BLUE.tier
                                     Card(
                                         shape = RoundedCornerShape(18.dp),
                                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -726,7 +726,7 @@ fun AdminDashboardScreen(
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                                     )
                                                     Text(
-                                                        text = "Status: ${record.verificationStatus} • Plan: ${record.planTitle.ifBlank { "None" }} (${record.paymentStatus})",
+                                                        text = "Status: ${record.verificationStatus} • Phone: ${if (record.phoneVerified) "Verified" else "Pending"} • Selfie: ${if (record.selfieCaptured) "Captured" else "Pending"}",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = if (isCurrentlyVerified) KindredVerifiedBlue else ChampagneGold
                                                     )
