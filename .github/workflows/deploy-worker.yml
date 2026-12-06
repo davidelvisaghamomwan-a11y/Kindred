@@ -50,11 +50,15 @@ jobs:
           python3 - <<'PY'
           import sqlite3
           from pathlib import Path
-          schema = Path("migrations/0001_social_schema.sql").read_text()
+          migrations = sorted(Path("migrations").glob("*.sql"))
+          if not migrations:
+              raise SystemExit("No D1 migrations found.")
           db = sqlite3.connect(":memory:")
-          db.executescript(schema)
-          # Migrations must be safe to re-apply during retries and local validation.
-          db.executescript(schema)
+          for migration in migrations:
+              db.executescript(migration.read_text())
+          # Every migration must be safe to re-apply during retries and local validation.
+          for migration in migrations:
+              db.executescript(migration.read_text())
           tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
           required = {
               "users", "public_profiles", "private_users", "usernames", "presence",
@@ -66,7 +70,8 @@ jobs:
               "message_deletions", "typing_status", "calls", "call_participants",
               "geo_profiles", "reports", "moderation_notices", "admin_activity_log",
               "admins", "moderators", "notifications", "fcm_tokens", "verifications",
-              "test_communities", "test_community_members"
+              "test_communities", "test_community_members", "firestore_document_archive",
+              "firestore_migration_state", "firestore_migration_queue"
           }
           missing = required - tables
           if missing:
@@ -89,7 +94,7 @@ jobs:
           violations = db.execute("PRAGMA foreign_key_check").fetchall()
           if violations:
               raise SystemExit(f"D1 schema has foreign-key violations: {violations[:5]}")
-          print(f"Validated {len(tables)} D1 tables, idempotent migration, ownership columns, and foreign keys.")
+          print(f"Validated {len(tables)} D1 tables across {len(migrations)} idempotent migrations, ownership columns, and foreign keys.")
           PY
       - name: Type-check Worker
         run: npm run typecheck
