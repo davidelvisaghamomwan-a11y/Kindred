@@ -1013,7 +1013,6 @@ private fun AppUpdatesSheetContent() {
 
         when (val res = checkResult) {
             is UpdateCheckResult.Success -> {
-                val downloadUrl = res.release.apkDownloadUrl ?: res.release.releasePageUrl
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = EmeraldMint.copy(alpha = 0.14f),
