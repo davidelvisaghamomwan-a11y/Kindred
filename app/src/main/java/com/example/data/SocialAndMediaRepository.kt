@@ -1890,6 +1890,47 @@ class SocialAndMediaRepository(
         prepared: PreparedVideoUpload,
         onProgress: (Float) -> Unit = {}
     ): Result<String> {
+        if (FeedAndDiscoveryConfig.useCloudflareFeedOffload) {
+            return try {
+                val uid = requireUserId()
+                withTimeout(CloudMediaStorageService.UPLOAD_TIMEOUT_MS) {
+                    val uploadId = java.util.UUID.randomUUID().toString()
+                    val resolvedVideo = resolveVideoForFirestoreOrCloud(
+                        prepared = prepared,
+                        remotePath = CloudMediaStorageService.buildUserPath(uid, "reels", "$uploadId.mp4"),
+                        onProgress = { onProgress(it * 0.88f) }
+                    )
+                    val mediaPath = resolvedVideo.storagePath
+                        ?: throw IllegalStateException("Video upload completed without an R2 storage reference.")
+                    val thumb = resolveThumbnailForFirestoreOrCloud(
+                        rawThumbnail = prepared.thumbnailDataUrl,
+                        remotePath = CloudMediaStorageService.buildUserPath(uid, "reels", "${uploadId}_thumb.jpg")
+                    )
+                    val payload = JSONObject()
+                        .put("caption", caption.trim().take(300))
+                        .put("mediaType", "VIDEO")
+                        .put("mediaStoragePath", mediaPath)
+                        .put("mediaMimeType", prepared.mimeType.take(100))
+                        .put("mediaDurationSec", prepared.durationSec.coerceAtLeast(0L))
+                        .put("mediaByteSize", prepared.sizeBytes.coerceAtLeast(0L))
+                    thumb?.storagePath?.let { payload.put("thumbnailStoragePath", it) }
+                    onProgress(0.96f)
+                    val response = d1ApiClient.createD1Reel(payload).getOrElse { throw it }
+                    val reelId = response.optString("id").takeIf { it.isNotBlank() }
+                        ?: throw IllegalStateException("D1 accepted the reel but did not return a reel ID.")
+                    onProgress(1f)
+                    Result.success(reelId)
+                }
+            } catch (e: TimeoutCancellationException) {
+                Result.failure(IOException(CloudMediaStorageService.formatUploadError(e), e))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(IllegalStateException(CloudMediaStorageService.formatUploadError(e), e))
+            } finally {
+                VideoClipHelper.cleanupPreparedUpload(prepared)
+            }
+        }
         var docPath = "videoPosts"
         return try {
             val uid = requireUserId()
@@ -1969,16 +2010,17 @@ class SocialAndMediaRepository(
 
     suspend fun toggleVideoPostLike(postId: String, currentlyLiked: Boolean): Result<Unit> {
         val cleanPostId = postId.trim()
-        if (cleanPostId.isBlank()) {
-            return Result.failure(IllegalArgumentException("Reel ID is missing."))
+        if (cleanPostId.isBlank()) return Result.failure(IllegalArgumentException("Reel ID is missing."))
+        if (FeedAndDiscoveryConfig.useCloudflareFeedOffload) {
+            return d1ApiClient.setD1PostLike(cleanPostId, !currentlyLiked, isReel = true)
+                .map { Unit }
         }
         var docPath = "videoPosts/$cleanPostId"
         return try {
-            val uid = requireUserId()
+            requireUserId()
             val ref = db.collection("videoPosts").document(cleanPostId)
             docPath = ref.path
-            val op = if (currentlyLiked) FieldValue.arrayRemove(uid) else FieldValue.arrayUnion(uid)
-            ref.update("likedByUids", op).await()
+            ref.update("likedByUids", if (currentlyLiked) FieldValue.arrayRemove(auth.currentUser!!.uid) else FieldValue.arrayUnion(auth.currentUser!!.uid)).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1988,18 +2030,19 @@ class SocialAndMediaRepository(
         }
     }
 
-    suspend fun toggleVideoPostSave(postId: String, currentlySaved: Boolean): Result<Unit> {
+     suspend fun toggleVideoPostSave(postId: String, currentlySaved: Boolean): Result<Unit> {
         val cleanPostId = postId.trim()
-        if (cleanPostId.isBlank()) {
-            return Result.failure(IllegalArgumentException("Reel ID is missing."))
+        if (cleanPostId.isBlank()) return Result.failure(IllegalArgumentException("Reel ID is missing."))
+        if (FeedAndDiscoveryConfig.useCloudflareFeedOffload) {
+            return d1ApiClient.setD1PostSave(cleanPostId, !currentlySaved, isReel = true)
+                .map { Unit }
         }
         var docPath = "videoPosts/$cleanPostId"
         return try {
             val uid = requireUserId()
             val ref = db.collection("videoPosts").document(cleanPostId)
             docPath = ref.path
-            val op = if (currentlySaved) FieldValue.arrayRemove(uid) else FieldValue.arrayUnion(uid)
-            ref.update("savedByUids", op).await()
+            ref.update("savedByUids", if (currentlySaved) FieldValue.arrayRemove(uid) else FieldValue.arrayUnion(uid)).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2009,7 +2052,7 @@ class SocialAndMediaRepository(
         }
     }
 
-    suspend fun deleteVideoPost(postId: String): Result<Unit> {
+     suspend fun deleteVideoPost(postId: String): Result<Unit> {
         val cleanPostId = postId.trim()
         if (cleanPostId.isBlank()) {
             return Result.failure(IllegalArgumentException("Reel ID is missing."))
@@ -2576,16 +2619,16 @@ class SocialAndMediaRepository(
 
     suspend fun toggleFeedPostLike(postId: String, currentlyLiked: Boolean): Result<Unit> {
         val cleanPostId = postId.trim()
-        if (cleanPostId.isBlank()) {
-            return Result.failure(IllegalArgumentException("Post ID is missing."))
+        if (cleanPostId.isBlank()) return Result.failure(IllegalArgumentException("Post ID is missing."))
+        if (FeedAndDiscoveryConfig.useCloudflareFeedOffload) {
+            return d1ApiClient.setD1PostLike(cleanPostId, !currentlyLiked).map { Unit }
         }
         var docPath = "feedPosts/$cleanPostId"
         return try {
             val uid = requireUserId()
             val ref = db.collection("feedPosts").document(cleanPostId)
             docPath = ref.path
-            val op = if (currentlyLiked) FieldValue.arrayRemove(uid) else FieldValue.arrayUnion(uid)
-            ref.update("likedByUids", op).await()
+            ref.update("likedByUids", if (currentlyLiked) FieldValue.arrayRemove(uid) else FieldValue.arrayUnion(uid)).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2595,18 +2638,18 @@ class SocialAndMediaRepository(
         }
     }
 
-    suspend fun toggleFeedPostSave(postId: String, currentlySaved: Boolean): Result<Unit> {
+     suspend fun toggleFeedPostSave(postId: String, currentlySaved: Boolean): Result<Unit> {
         val cleanPostId = postId.trim()
-        if (cleanPostId.isBlank()) {
-            return Result.failure(IllegalArgumentException("Post ID is missing."))
+        if (cleanPostId.isBlank()) return Result.failure(IllegalArgumentException("Post ID is missing."))
+        if (FeedAndDiscoveryConfig.useCloudflareFeedOffload) {
+            return d1ApiClient.setD1PostSave(cleanPostId, !currentlySaved).map { Unit }
         }
         var docPath = "feedPosts/$cleanPostId"
         return try {
             val uid = requireUserId()
             val ref = db.collection("feedPosts").document(cleanPostId)
             docPath = ref.path
-            val op = if (currentlySaved) FieldValue.arrayRemove(uid) else FieldValue.arrayUnion(uid)
-            ref.update("savedByUids", op).await()
+            ref.update("savedByUids", if (currentlySaved) FieldValue.arrayRemove(uid) else FieldValue.arrayUnion(uid)).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2616,7 +2659,7 @@ class SocialAndMediaRepository(
         }
     }
 
-    suspend fun addFeedPostComment(
+     suspend fun addFeedPostComment(
         postId: String,
         authorProfile: PublicProfile?,
         fallbackName: String?,
