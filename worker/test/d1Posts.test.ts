@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { d1PostVisibilityAllowed, isD1PostMediaOwnedBy, isValidD1PostStorageKey, parseD1PostCursor, sanitizeD1AuthorFields } from "../src/d1Posts.ts";
-import type { D1Database } from "@cloudflare/workers-types";
 
 test("public post visibility permits signed-in viewers", () => {
   assert.equal(d1PostVisibilityAllowed("EVERYONE", false), true);
