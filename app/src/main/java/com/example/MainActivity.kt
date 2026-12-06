@@ -1069,11 +1069,6 @@ private fun MainKindredApp(
                                 composable(ROUTE_HOME) {
                                     HomeFeedScreen(
                                         myProfile = data.myProfile,
-                                        giftWallet = giftWalletState,
-                                        onRefreshGiftWallet = { viewModel.refreshGiftWallet() },
-                                        onRequestGiftWithdrawal = { amount ->
-                                            viewModel.requestGiftWithdrawal(amount) { _, _ -> }
-                                        },
                                         candidates = data.discoveryCandidates,
                                         onReportUser = { candidate, reason, details, alsoBlock ->
                                             viewModel.reportUser(
@@ -1567,6 +1562,11 @@ private fun MainKindredApp(
                                         userEmail = viewModel.userEmail,
                                         defaultDisplayName = viewModel.defaultDisplayName,
                                         myProfile = data.myProfile,
+                                        giftWallet = giftWalletState,
+                                        onRefreshGiftWallet = { viewModel.refreshGiftWallet() },
+                                        onRequestGiftWithdrawal = { amount ->
+                                            viewModel.requestGiftWithdrawal(amount) { _, _ -> }
+                                        },
                                         myPosts = myFeedPosts,
                                         savedPosts = savedFeedPosts,
                                         savedReels = savedReels,
