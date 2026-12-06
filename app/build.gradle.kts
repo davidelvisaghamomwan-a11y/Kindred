@@ -17,6 +17,7 @@ android {
     minSdk = 24
     targetSdk = 36
     val ciBuild = project.findProperty("KINDRED_BUILD_NUMBER")?.toString()?.toIntOrNull() ?: 1
+    // Each CI release receives a strictly increasing Android package version.
     versionCode = ciBuild
     versionName = "1.0"
 
