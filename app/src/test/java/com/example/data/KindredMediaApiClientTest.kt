@@ -979,12 +979,16 @@ class KindredMediaApiClientTest {
 
     @Test
     fun d1ReelClientUsesAuthenticatedRoutes() = runTest {
-        val expected = listOf("GET" to "/v1/reels?limit=12", "POST" to "/v1/reels")
+        val expected = listOf(
+            Triple("GET", "/v1/reels", "limit=12"),
+            Triple("POST", "/v1/reels", "")
+        )
         val index = AtomicInteger(0)
         server.responder = { req ->
             val route = expected[index.getAndIncrement()]
             assertEquals(route.first, req.method)
             assertEquals(route.second, req.path)
+            assertEquals(route.third, req.query)
             assertEquals("Bearer reel-token", req.headers["authorization"])
             TestHttpResponse(status = if (req.method == "POST") 201 else 200, body = """{"ok":true,"reels":[]}""")
         }
@@ -1007,14 +1011,15 @@ class KindredMediaApiClientTest {
     @Test
     fun d1ProfileGridAndSinglePostReadsUseEncodedAuthorAndPostIds() = runTest {
         val expected = listOf(
-            "GET" to "/v1/posts?limit=20&authorUid=user%2Fone",
-            "GET" to "/v1/reels/reel%2Fone"
+            Triple("GET", "/v1/posts", "limit=20&authorUid=user%2Fone"),
+            Triple("GET", "/v1/reels/reel%2Fone", "")
         )
         val index = AtomicInteger(0)
         server.responder = { req ->
             val route = expected[index.getAndIncrement()]
             assertEquals(route.first, req.method)
             assertEquals(route.second, req.path)
+            assertEquals(route.third, req.query)
             assertEquals("Bearer profile-grid-token", req.headers["authorization"])
             TestHttpResponse(status = 200, body = """{"ok":true}""")
         }
@@ -1031,17 +1036,18 @@ class KindredMediaApiClientTest {
     @Test
     fun d1StoryClientUsesAuthenticatedLifecycleRoutes() = runTest {
         val expected = listOf(
-            "GET" to "/v1/stories?authorUid=user%2Fone",
-            "POST" to "/v1/stories",
-            "POST" to "/v1/stories/story-1/view",
-            "PUT" to "/v1/stories/story-1/like",
-            "DELETE" to "/v1/stories/story-1"
+            Triple("GET", "/v1/stories", "authorUid=user%2Fone"),
+            Triple("POST", "/v1/stories", ""),
+            Triple("POST", "/v1/stories/story-1/view", ""),
+            Triple("PUT", "/v1/stories/story-1/like", ""),
+            Triple("DELETE", "/v1/stories/story-1", "")
         )
         val index = AtomicInteger(0)
         server.responder = { req ->
             val route = expected[index.getAndIncrement()]
             assertEquals(route.first, req.method)
             assertEquals(route.second, req.path)
+            assertEquals(route.third, req.query)
             assertEquals("Bearer story-token", req.headers["authorization"])
             TestHttpResponse(status = if (req.method == "POST" && req.path == "/v1/stories") 201 else 200, body = """{"ok":true}""")
         }
@@ -1061,16 +1067,17 @@ class KindredMediaApiClientTest {
     @Test
     fun d1HighlightClientUsesAuthenticatedOwnerAndAdminRoutes() = runTest {
         val expected = listOf(
-            "GET" to "/v1/highlights?authorUid=user%2Fone",
-            "POST" to "/v1/highlights",
-            "PUT" to "/v1/highlights/highlight-1",
-            "DELETE" to "/v1/highlights/highlight-1"
+            Triple("GET", "/v1/highlights", "authorUid=user%2Fone"),
+            Triple("POST", "/v1/highlights", ""),
+            Triple("PUT", "/v1/highlights/highlight-1", ""),
+            Triple("DELETE", "/v1/highlights/highlight-1", "")
         )
         val index = AtomicInteger(0)
         server.responder = { req ->
             val route = expected[index.getAndIncrement()]
             assertEquals(route.first, req.method)
             assertEquals(route.second, req.path)
+            assertEquals(route.third, req.query)
             assertEquals("Bearer highlight-token", req.headers["authorization"])
             TestHttpResponse(status = if (req.method == "POST") 201 else 200, body = """{"ok":true}""")
         }
