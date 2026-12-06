@@ -105,4 +105,6 @@
     <string name="private_profile_gate_title">This account is private</string>
     <string name="private_profile_gate_subtitle">Follow this account to see their photos, videos, and bio.</string>
     <string name="profile_private_badge">Private account</string>
+    <string name="location_gate_title">Share Your Location</string>
+    <string name="location_gate_subtitle">Kindred uses your city and country via GPS so people know where creators and friends are sharing from.</string>
 </resources>
