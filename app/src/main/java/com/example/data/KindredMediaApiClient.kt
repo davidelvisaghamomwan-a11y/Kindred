@@ -93,6 +93,37 @@ class KindredMediaApiClient(
             .build()
     }
 
+    /**
+     * Fetches infrastructure telemetry through the Firebase-authenticated, staff-only Worker route.
+     * The Worker performs the authoritative admin/moderator role check.
+     */
+    suspend fun fetchAdminInfrastructureMetrics(
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val baseUrl = runCatching { requireConfiguredBaseUrl() }.getOrElse { return@withContext Result.failure(it) }
+        try {
+            val result = withTimeout(timeoutMs) {
+                executeWithAuthAndRetry(maxAttempts = 2) { token ->
+                    val request = Request.Builder()
+                        .url(KindredMediaConfig.buildEndpoint(baseUrl, "/admin/infrastructure/metrics"))
+                        .header("Authorization", "Bearer $token")
+                        .get()
+                        .build()
+                    executeCall(request).use { response ->
+                        val bodyText = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) throw parseWorkerError(response.code, bodyText)
+                        JSONObject(bodyText)
+                    }
+                }
+            }
+            Result.success(result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun checkHealth(timeoutMs: Long = 10_000L): Result<WorkerHealthStatus> = withContext(Dispatchers.IO) {
         runCatching {
             val baseUrl = requireConfiguredBaseUrl()
