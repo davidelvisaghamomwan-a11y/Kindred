@@ -52,9 +52,13 @@ async function canReadOwner(db:D1Database,viewer:string,owner:string):Promise<bo
   if(viewer===owner) return true;
   const blocked=await db.prepare("SELECT 1 FROM blocks WHERE (blocker_uid=? AND blocked_uid=?) OR (blocker_uid=? AND blocked_uid=?) LIMIT 1").bind(viewer,owner,owner,viewer).first();
   if(blocked) return false;
-  const profile=await db.prepare("SELECT photos_visibility,videos_visibility,info_visibility,discoverable,suspended FROM public_profiles WHERE uid=?").bind(owner).first<{photos_visibility:string;videos_visibility:string;info_visibility:string;discoverable:number;suspended:number}>();
+  const profile=await db.prepare("SELECT photos_visibility,videos_visibility,info_visibility,discoverable,suspended,test_community_id FROM public_profiles WHERE uid=?").bind(owner).first<{photos_visibility:string;videos_visibility:string;info_visibility:string;discoverable:number;suspended:number;test_community_id:string|null}>();
   if(!profile||profile.suspended===1) return false;
   const privateAccount=profile.photos_visibility!=="EVERYONE"&&profile.videos_visibility!=="EVERYONE"&&profile.info_visibility!=="EVERYONE";
+  if(profile.test_community_id){
+    const member=await db.prepare("SELECT 1 FROM test_community_members WHERE community_id=? AND user_uid=?").bind(profile.test_community_id,viewer).first();
+    if(!member) return false;
+  }
   if(!privateAccount&&profile.discoverable!==0) return true;
   return Boolean(await db.prepare("SELECT 1 FROM follows WHERE follower_uid=? AND following_uid=?").bind(viewer,owner).first());
 }
@@ -102,10 +106,7 @@ export async function handleD1HighlightRequest(request:Request,env:Env,deps:High
     if(!admin) throw new HttpError(403,"FORBIDDEN","Only the owner or an administrator can manage this highlight.");
   }
   if(method==="DELETE"){
-    const payload=parse(row.payload);
-    const keys=[payload.coverStoragePath].filter((x):x is string=>typeof x==="string"&&validStoryKey(row.owner_uid,x));
     await db.prepare("DELETE FROM story_highlights WHERE id=?").bind(id).run();
-    if(keys.length) await env.KINDRED_PUBLIC.delete(keys);
     return json({ok:true,deleted:true});
   }
   if(method==="PUT"){
