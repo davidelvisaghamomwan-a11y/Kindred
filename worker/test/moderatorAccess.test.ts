@@ -5,7 +5,7 @@ import type { FirebaseAdminBackend } from "../src/firebaseAdmin.ts";
 
 function backendWith(paths: string[]): FirebaseAdminBackend {
   return {
-    getDocument: async (path) => paths.includes(path) ? ({ name: path, fields: {} } as never) : null,
+    getDocument: async (path: string) => paths.includes(path) ? ({ name: path, fields: {} } as never) : null,
   } as unknown as FirebaseAdminBackend;
 }
 
