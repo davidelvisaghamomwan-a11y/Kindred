@@ -126,7 +126,7 @@ class EditProfileAndUsernameTest {
         composeTestRule.onNodeWithTag("edit_name_input").assertIsDisplayed()
         composeTestRule.onNodeWithTag("edit_pronouns_input").assertIsDisplayed()
         composeTestRule.onNodeWithTag("edit_link_row").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("edit_gender_row").assertIsDisplayed()
+        composeTestRule.onAllNodesWithTag("edit_gender_row").assertCountEquals(0)
     }
 
     @Test

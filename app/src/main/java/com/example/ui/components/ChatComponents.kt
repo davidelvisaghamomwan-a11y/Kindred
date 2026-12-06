@@ -112,7 +112,6 @@ import com.example.model.PublicProfile
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.CoralRose
 import com.example.ui.theme.EmeraldMint
-import com.example.util.LocationAndGeoHelper
 import com.example.util.VideoClipHelper
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -1015,7 +1014,6 @@ private fun formatCountdownShort(seconds: Long): String {
 @Composable
 internal fun PartnerProfileQuickSheet(
     partner: PublicProfile,
-    distanceKm: Double?,
     onMessageClick: (() -> Unit)? = null,
     onUnmatchClick: (() -> Unit)? = null,
     onReportClick: (() -> Unit)? = null,
@@ -1090,13 +1088,7 @@ internal fun PartnerProfileQuickSheet(
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
-                        text = buildString {
-                            append(partner.formattedLocation())
-                            if (distanceKm != null) {
-                                append(" • ")
-                                append(LocationAndGeoHelper.formatDistanceLabel(distanceKm))
-                            }
-                        },
+                        text = partner.formattedLocation(),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

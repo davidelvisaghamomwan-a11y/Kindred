@@ -161,7 +161,6 @@ class VerificationFlowTest {
                         followingIds = emptySet(),
                         isFollowing = false,
                         presence = null,
-                        distanceKm = 2.0,
                         isLiked = false,
                         isFavorited = false,
                         isBlocked = false,

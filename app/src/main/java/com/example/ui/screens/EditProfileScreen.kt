@@ -236,7 +236,6 @@ fun EditProfileScreen(
     }
 
     var showPictureSheet by remember { mutableStateOf(false) }
-    var showGenderDialog by remember { mutableStateOf(false) }
     var showLinkDialog by remember { mutableStateOf(false) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var videoToDelete by remember { mutableStateOf<ProfileVideoItem?>(null) }
@@ -797,15 +796,6 @@ fun EditProfileScreen(
                     testTag = "edit_link_row"
                 )
 
-                // Gender
-                CleanProfileClickableRow(
-                    label = "Gender",
-                    value = editableGender,
-                    onClick = { showGenderDialog = true },
-                    showChevron = true,
-                    testTag = "edit_gender_row"
-                )
-
                 // Verified Blue Tick
                 CleanProfileClickableRow(
                     label = "Blue Tick verification",
@@ -1006,51 +996,6 @@ fun EditProfileScreen(
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }
-    }
-
-    // Gender Selection Dialog
-    if (showGenderDialog) {
-        AlertDialog(
-            onDismissRequest = { showGenderDialog = false },
-            title = { Text("Select Gender") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    KindredConstants.GENDER_OPTIONS.forEach { choice ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    editableGender = choice
-                                    showGenderDialog = false
-                                }
-                                .padding(vertical = 12.dp, horizontal = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = choice,
-                                style = MaterialTheme.typography.bodyLarge.copy(
-                                    fontWeight = if (editableGender == choice) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (editableGender == choice) BrandAccentBlue else MaterialTheme.colorScheme.onSurface
-                                )
-                            )
-                            if (editableGender == choice) {
-                                Icon(
-                                    imageVector = Icons.Filled.Check,
-                                    contentDescription = null,
-                                    tint = BrandAccentBlue,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showGenderDialog = false }) { Text("Done") }
-            }
-        )
     }
 
     // Add Link Dialog

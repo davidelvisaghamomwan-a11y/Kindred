@@ -1309,23 +1309,15 @@ private fun ReelPageItem(
                 }
             }
 
-                // Spinning audio artwork badge, kept lightweight and keyed to the Reel.
-                val albumRotation = remember { Animatable(0f) }
-                LaunchedEffect(isActive) {
-                    if (isActive) {
-                        while (true) albumRotation.animateTo(
-                            targetValue = albumRotation.value + 360f,
-                            animationSpec = tween(8_000)
-                        )
-                    }
-                }
+                // Keep the audio artwork static; playback controls and video motion
+                // provide the motion without a background animation keeping Compose busy.
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .navigationBarsPadding()
                         .padding(end = 16.dp, bottom = 92.dp)
                         .size(42.dp)
-                        .graphicsLayer { rotationZ = albumRotation.value }
+                        
                         .clip(CircleShape)
                         .border(2.dp, Color.White.copy(alpha = 0.8f), CircleShape)
                         .background(Color.DarkGray),

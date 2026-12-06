@@ -151,7 +151,6 @@ import com.example.ui.components.dayBucketLabel
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.CoralRose
 import com.example.ui.theme.EmeraldMint
-import com.example.util.LocationAndGeoHelper
 import com.example.util.MediaDownloadHelper
 import com.example.util.MediaImageHelper
 import com.example.util.PreparedVideoUpload
@@ -395,7 +394,7 @@ fun ChatScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val partner = thread.partnerProfile
-    val partnerName = partner?.displayName ?: "this user"
+    val partnerName = partner?.displayName ?: "Kindred"
     val partnerFlag = partner?.flagEmoji().orEmpty()
     val matchId = thread.match.id
     val participants = thread.match.participantUids
@@ -1523,7 +1522,6 @@ fun ChatScreen(
         ) {
             PartnerProfileQuickSheet(
                 partner = partner,
-                distanceKm = thread.distanceKm,
                 onOpenFullProfile = onOpenPartnerFullProfile?.let { callback ->
                     {
                         showPartnerSheet = false

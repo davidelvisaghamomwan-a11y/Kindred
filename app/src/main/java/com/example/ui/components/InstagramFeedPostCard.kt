@@ -524,11 +524,20 @@ fun InstagramFeedPostCard(
         var detectedVideoAspectRatio by remember(post.id) {
             mutableFloatStateOf(KindredConstants.FEED_VIDEO_ASPECT_RATIO)
         }
-        // Keep the photo frame fixed from first composition to avoid layout jumps on image load.
+        // Derive local photo geometry before first paint so portrait, landscape and square
+        // uploads retain their native proportions. Remote photos use the stable 4:5 fallback
+        // until dimensions are available, preventing a late layout jump.
+        val firstPhotoAspectRatio = remember(photoUrls, decodedBitmaps) {
+            photoUrls.firstOrNull()?.let { url ->
+                decodedBitmaps[url]?.let { bitmap ->
+                    if (bitmap.height > 0) bitmap.width.toFloat() / bitmap.height.toFloat() else null
+                }
+            }?.coerceIn(0.5f, 1.91f)
+        }
         val mediaAspectRatio = when {
             post.mediaType == "TEXT" && photoUrls.isEmpty() -> 1.5f
             post.mediaType == "VIDEO" -> detectedVideoAspectRatio.coerceIn(0.8f, 1.91f)
-            else -> PHOTO_FRAME_ASPECT_RATIO
+            else -> firstPhotoAspectRatio ?: PHOTO_FRAME_ASPECT_RATIO
         }
 
         Box(

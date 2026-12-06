@@ -44,7 +44,6 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.PlayfairDisplayFamily
-import com.example.util.LocationAndGeoHelper
 import com.example.util.MediaImageHelper
 import kotlin.math.abs
 
@@ -146,7 +145,6 @@ fun ProfileAvatarImage(
 @Composable
 fun LocationDistancePill(
     cityLabel: String,
-    distanceKm: Double?,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -166,13 +164,8 @@ fun LocationDistancePill(
                 tint = ChampagneGold,
                 modifier = Modifier.size(14.dp)
             )
-            val label = if (distanceKm != null) {
-                "${LocationAndGeoHelper.formatDistanceLabel(distanceKm)} • $cityLabel"
-            } else {
-                cityLabel
-            }
             Text(
-                text = label,
+                text = cityLabel,
                 style = MaterialTheme.typography.labelMedium,
                 color = Color.White,
                 maxLines = 1,

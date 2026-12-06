@@ -62,7 +62,6 @@ import com.example.R
 import com.example.model.DiscoveryCandidate
 import com.example.model.PublicProfile
 import com.example.ui.theme.CoralRose
-import com.example.util.LocationAndGeoHelper
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -368,13 +367,7 @@ fun ProfileSearchContent(
                                             modifier = Modifier.size(14.dp)
                                         )
                                         Text(
-                                            text = buildString {
-                                                append(profile.formattedLocation())
-                                                if (candidate.distanceKm > 0.0) {
-                                                    append(" • ")
-                                                    append(LocationAndGeoHelper.formatDistanceLabel(candidate.distanceKm))
-                                                }
-                                            },
+                                            text = profile.formattedLocation(),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
@@ -464,7 +457,6 @@ fun ProfileSearchContent(
             Box(modifier = Modifier.testTag("search_profile_detail_sheet")) {
                 PartnerProfileQuickSheet(
                     partner = candidate.profile,
-                    distanceKm = candidate.distanceKm.takeIf { it > 0.0 },
                     isFollowing = following,
                     onToggleFollow = onToggleFollow?.let { cb -> { cb(candidate.profile) } },
                     onOpenFullProfile = onOpenFullProfile?.let { cb ->

@@ -148,7 +148,6 @@ fun ExploreSearchScreen(
     activeMembers: List<ActiveMemberPresenceItem> = emptyList(),
     friendIds: Set<String> = emptySet(),
     blockedUserIds: Set<String> = emptySet(),
-    onOpenActiveUsers: () -> Unit = {},
     isFollowingUid: (String) -> Boolean = { false },
     onToggleFollow: (PublicProfile) -> Unit = {},
     onOpenUserProfile: (String) -> Unit,
@@ -650,16 +649,6 @@ fun ExploreSearchScreen(
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
-                                Text(
-                                    text = "See all",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = ExploreInstagramBlue,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier
-                                        .clickable(onClick = onOpenActiveUsers)
-                                        .padding(horizontal = 4.dp, vertical = 2.dp)
-                                        .testTag("explore_active_see_all")
-                                )
                             }
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 16.dp),

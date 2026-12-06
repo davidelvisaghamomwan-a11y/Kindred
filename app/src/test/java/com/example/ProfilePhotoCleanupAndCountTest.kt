@@ -186,8 +186,7 @@ class ProfilePhotoCleanupAndCountTest {
             MaterialTheme {
                 Box(modifier = Modifier.size(412.dp, 915.dp)) {
                     PartnerProfileQuickSheet(
-                        partner = partner,
-                        distanceKm = 4.2
+                        partner = partner
                     )
                 }
             }

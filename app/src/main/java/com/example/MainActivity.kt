@@ -38,7 +38,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.filled.AddBox
+import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
@@ -47,7 +47,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.outlined.AddBox
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Movie
@@ -142,7 +142,6 @@ import com.example.ui.components.LaunchSplashOverlay
 import com.example.ui.components.ProfileAvatarImage
 import com.example.ui.components.ProfileSearchSheet
 import com.example.ui.components.SPLASH_DISPLAY_DURATION_MS
-import com.example.ui.screens.ActiveUsersScreen
 import com.example.ui.screens.ActivityNotificationsScreen
 import com.example.ui.screens.AdminActivityLogScreen
 import com.example.ui.screens.AdminDashboardScreen
@@ -194,7 +193,6 @@ const val ROUTE_PROFILE = "profile"
 const val ROUTE_EDIT_PROFILE = "edit_profile"
 const val ROUTE_SETTINGS = "settings"
 const val ROUTE_USER_PROFILE = "user_profile/{uid}"
-const val ROUTE_ACTIVE_USERS = "active_users"
 const val ROUTE_VIDEO_FEED = "video_feed"
 const val ROUTE_FRIENDS_HUB_BASE = "friends_hub"
 const val ROUTE_FRIENDS_HUB = "friends_hub?tab={tab}"
@@ -227,11 +225,11 @@ private val NAV_TABS = listOf(
         testTag = "nav_search_tab"
     ),
     NavTabItem(
-        route = "create",
-        labelRes = R.string.nav_create,
-        selectedIcon = Icons.Filled.AddBox,
-        unselectedIcon = Icons.Outlined.AddBox,
-        testTag = "nav_create_tab"
+        route = ROUTE_MATCHES,
+        labelRes = R.string.nav_matches,
+        selectedIcon = Icons.Filled.ChatBubble,
+        unselectedIcon = Icons.Outlined.ChatBubbleOutline,
+        testTag = "nav_messages_tab"
     ),
     NavTabItem(
         route = ROUTE_VIDEO_FEED,
@@ -1041,14 +1039,6 @@ private fun MainKindredApp(
                                     data.myProfile?.let { put(it.userId, it) }
                                 }
                             }
-                            val distanceByUid = remember(data.searchableProfiles, data.matches) {
-                                buildMap<String, Double> {
-                                    data.searchableProfiles.forEach { put(it.profile.userId, it.distanceKm) }
-                                    data.matches.forEach { t ->
-                                        t.distanceKm?.let { put(t.partnerId, it) }
-                                    }
-                                }
-                            }
                             val presenceByUid = remember(allPresenceState) {
                                 allPresenceState.associateBy { it.userId }
                             }
@@ -1089,11 +1079,6 @@ private fun MainKindredApp(
                                             hasLocationPermission = true
                                         },
                                         activeOnlineCount = activeOnlineCount,
-                                        onOpenActiveUsers = {
-                                            navController.navigate(ROUTE_ACTIVE_USERS) {
-                                                launchSingleTop = true
-                                            }
-                                        },
                                         stories = activeStoriesState,
                                         onPostPhotoStory = { photoUrl, caption, onDone ->
                                             viewModel.postPhotoStory(photoUrl, caption, onDone)
@@ -1267,11 +1252,6 @@ private fun MainKindredApp(
                                         activeMembers = activeMembersState,
                                         isExploreRefreshing = isFeedRefreshing,
                                         exploreErrorMessage = feedErrorMessage,
-                                        onOpenActiveUsers = {
-                                            navController.navigate(ROUTE_ACTIVE_USERS) {
-                                                launchSingleTop = true
-                                            }
-                                        },
                                         isFollowingUid = { uid -> uid in followingIdsState },
                                         onToggleFollow = { target ->
                                             viewModel.toggleFollow(target.userId)
@@ -1982,7 +1962,6 @@ private fun MainKindredApp(
                                         isFollowing = isFollowingTarget,
                                         isFriend = isFriendTarget,
                                         presence = presenceByUid[targetUid],
-                                        distanceKm = distanceByUid[targetUid],
                                         isLiked = isLiked,
                                         isFavorited = isFavorited,
                                         isBlocked = isBlocked,
@@ -2084,25 +2063,6 @@ private fun MainKindredApp(
                                             viewModel.resolveFeedPostVideoFile(context, post)
                                         },
                                         onStatusMessage = { msg -> viewModel.postStatusMessage(msg) }
-                                    )
-                                }
-
-                                composable(ROUTE_ACTIVE_USERS) {
-                                    ActiveUsersScreen(
-                                        activeMembers = activeMembersState,
-                                        onBack = {
-                                            if (!navController.popBackStack()) {
-                                                navigateToTab(ROUTE_HOME)
-                                            }
-                                        },
-                                        onOpenProfile = { memberProfile ->
-                                            openUserProfileRoute(memberProfile.userId)
-                                        },
-                                        onMessageProfile = { memberProfile ->
-                                            viewModel.startDirectConversation(memberProfile) {
-                                                navigateToTab(ROUTE_MATCHES)
-                                            }
-                                        }
                                     )
                                 }
 

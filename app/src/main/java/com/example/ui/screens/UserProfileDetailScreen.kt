@@ -150,7 +150,6 @@ fun UserProfileDetailScreen(
     isFollowing: Boolean = false,
     isFriend: Boolean = false,
     presence: UserPresence? = null,
-    distanceKm: Double? = null,
     isLiked: Boolean = false,
     isFavorited: Boolean = false,
     isBlocked: Boolean = false,

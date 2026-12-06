@@ -225,7 +225,6 @@ fun HomeFeedScreen(
     onOpenSearch: () -> Unit = {},
     onLocationPermissionGranted: () -> Unit = {},
     activeOnlineCount: Int = 0,
-    onOpenActiveUsers: () -> Unit = {},
     stories: List<StoryItem> = emptyList(),
     onPostPhotoStory: (photoDataUrl: String, caption: String, onComplete: (Boolean) -> Unit) -> Unit = { _, _, cb -> cb(true) },
     onPostVideoStory: (prepared: PreparedVideoUpload, caption: String, onComplete: (Boolean) -> Unit) -> Unit = { _, _, cb -> cb(true) },
@@ -881,7 +880,6 @@ fun HomeFeedScreen(
                                     peopleToKnow = peopleToKnow,
                                     activeOnlineCount = activeOnlineCount,
                                     isFollowingUid = isFollowingUid,
-                                    onOpenActiveUsers = onOpenActiveUsers,
                                     onOpenUserProfile = onOpenUserProfile,
                                     onToggleFollow = onToggleFollow
                                 )
@@ -1002,8 +1000,7 @@ fun HomeFeedScreen(
                                         peopleToKnow = peopleToKnow,
                                         activeOnlineCount = activeOnlineCount,
                                         isFollowingUid = isFollowingUid,
-                                        onOpenActiveUsers = onOpenActiveUsers,
-                                        onOpenUserProfile = onOpenUserProfile,
+                                            onOpenUserProfile = onOpenUserProfile,
                                         onToggleFollow = onToggleFollow
                                     )
                                 }
@@ -1179,7 +1176,6 @@ private fun SuggestedPeopleStrip(
     peopleToKnow: List<DiscoveryCandidate>,
     activeOnlineCount: Int,
     isFollowingUid: (String) -> Boolean,
-    onOpenActiveUsers: () -> Unit,
     onOpenUserProfile: (PublicProfile) -> Unit,
     onToggleFollow: (PublicProfile) -> Unit
 ) {
@@ -1207,7 +1203,6 @@ private fun SuggestedPeopleStrip(
                     style = MaterialTheme.typography.labelSmall,
                     color = EmeraldMint,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clickable(onClick = onOpenActiveUsers)
                 )
             }
         }
