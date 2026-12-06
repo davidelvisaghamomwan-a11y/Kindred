@@ -19,7 +19,7 @@ import com.example.model.AdminActivityLogRecord
 import com.example.model.ActiveMemberPresenceItem
 import com.example.model.BlockRecord
 import com.example.model.BlockedUserItem
-import com.example.model.BlueTickPlan
+import com.example.model.VerificationBadgeTier
 import com.example.model.CallAudioChunk
 import com.example.model.CallSession
 import com.example.model.CallVideoFrame
@@ -4059,7 +4059,7 @@ class KindredViewModel(
     fun adminSetUserVerification(
         targetUserId: String,
         verified: Boolean,
-        tier: String = BlueTickPlan.MONTHLY_BLUE.tier
+        tier: String = VerificationBadgeTier.BLUE_MONTHLY.tier
     ) {
         viewModelScope.launch {
             socialRepo.adminSetUserVerification(targetUserId, verified, tier)
