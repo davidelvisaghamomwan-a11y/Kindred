@@ -104,7 +104,7 @@ export async function handleD1StoryRequest(request: Request, env: Env, deps: Sto
     if (authorUid && authorUid.length > 128) throw new HttpError(400,"INVALID_AUTHOR","Invalid story author.");
     const rows = await db.prepare(
       `SELECT id,author_uid,test_community_id,expires_at_ms,created_at,payload FROM stories WHERE expires_at_ms>? ${authorUid ? "AND author_uid=?" : ""} ORDER BY created_at DESC LIMIT 100`
-    ).bind(...(authorUid?[authorUid]:[]),deps.nowMs).all<{id:string;author_uid:string;test_community_id:string|null;expires_at_ms:number;created_at:string;payload:string}>();
+    ).bind(deps.nowMs,...(authorUid?[authorUid]:[])).all<{id:string;author_uid:string;test_community_id:string|null;expires_at_ms:number;created_at:string;payload:string}>();
     const stories = [];
     for (const row of rows.results) {
       if (!await canReadStory(db,user.uid,row,staff)) continue;
@@ -139,7 +139,7 @@ export async function handleD1StoryRequest(request: Request, env: Env, deps: Sto
   if (!action && method === "DELETE") {
     if (story.author_uid!==user.uid && !staff) throw new HttpError(403,"FORBIDDEN","Only the story owner or authorised staff can delete this story.");
     const payload = parse(story.payload);
-    const keys = [payload.mediaStoragePath,payload.thumbnailStoragePath].filter((x):x is string=>typeof x==="string"&&isD1StoryStorageKey(user.uid,x));
+    const keys = [payload.mediaStoragePath,payload.thumbnailStoragePath].filter((x):x is string=>typeof x==="string"&&isD1StoryStorageKey(story.author_uid,x));
     await db.prepare("DELETE FROM stories WHERE id=?").bind(id).run();
     if (keys.length) await env.KINDRED_PUBLIC.delete(keys);
     if (story.author_uid!==user.uid && staff) {
