@@ -8,6 +8,12 @@ on:
     paths:
       - 'worker/**'
       - '.github/workflows/deploy-worker.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'worker/**'
+      - '.github/workflows/deploy-worker.yml'
   workflow_dispatch:
 
 permissions:
