@@ -53,7 +53,8 @@ data class WorkerHealthStatus(
     val publicBucketBound: Boolean,
     val privateBucketBound: Boolean,
     val cloudinaryConfigured: Boolean,
-    val signingConfigured: Boolean
+    val signingConfigured: Boolean,
+    val d1DatabaseBound: Boolean = false
 )
 
 class WorkerMediaException(
@@ -112,10 +113,337 @@ class KindredMediaApiClient(
                         publicBucketBound = json.optBoolean("publicBucketBound", false),
                         privateBucketBound = json.optBoolean("privateBucketBound", false),
                         cloudinaryConfigured = json.optBoolean("cloudinaryConfigured", false),
-                        signingConfigured = json.optBoolean("signingConfigured", false)
+                        signingConfigured = json.optBoolean("signingConfigured", false),
+                        d1DatabaseBound = json.optBoolean("d1DatabaseBound", false)
                     )
                 }
             }
+        }
+    }
+
+
+    /**
+     * Fetches a profile through the authenticated D1 API. Profile visibility and relationship
+     * authorization are enforced by the Worker, never by client-side filtering.
+     */
+    suspend fun fetchD1Profile(
+        profileUid: String,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val uid = profileUid.trim()
+        if (uid.isBlank()) return@withContext Result.failure(IllegalArgumentException("Profile user ID is empty."))
+        val baseUrl = runCatching { requireConfiguredBaseUrl() }.getOrElse { return@withContext Result.failure(it) }
+        try {
+            val result = withTimeout(timeoutMs) {
+                executeWithAuthAndRetry(maxAttempts = 3) { token ->
+                    val encodedUid = URLEncoder.encode(uid, "UTF-8")
+                    val request = Request.Builder()
+                        .url(KindredMediaConfig.buildEndpoint(baseUrl, "/v1/profile/$encodedUid"))
+                        .header("Authorization", "Bearer $token")
+                        .get()
+                        .build()
+                    executeCall(request).use { response ->
+                        val bodyText = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) throw parseWorkerError(response.code, bodyText)
+                        JSONObject(bodyText)
+                    }
+                }
+            }
+            Result.success(result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Saves the signed-in user's public profile through the authenticated D1 API.
+     * The Worker derives the owner UID from the verified Firebase ID token.
+     */
+    suspend fun saveD1MyProfile(
+        profile: JSONObject,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val baseUrl = runCatching { requireConfiguredBaseUrl() }.getOrElse { return@withContext Result.failure(it) }
+        try {
+            val result = withTimeout(timeoutMs) {
+                executeWithAuthAndRetry(maxAttempts = 3) { token ->
+                    val body = profile.toString().toRequestBody(JSON_MEDIA_TYPE)
+                    val request = Request.Builder()
+                        .url(KindredMediaConfig.buildEndpoint(baseUrl, "/v1/profile/me"))
+                        .header("Authorization", "Bearer $token")
+                        .put(body)
+                        .build()
+                    executeCall(request).use { response ->
+                        val bodyText = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) throw parseWorkerError(response.code, bodyText)
+                        JSONObject(bodyText)
+                    }
+                }
+            }
+            Result.success(result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Authenticated D1 post operations. The Worker derives the actor UID from Firebase
+     * Authentication and enforces post ownership, blocks, private-profile access and staff roles.
+     * These adapters are intentionally not enabled in the repositories until parity testing passes.
+     */
+    suspend fun fetchD1Highlights(
+        authorUid: String? = null,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        val query = if (authorUid.isNullOrBlank()) "" else "?authorUid=${URLEncoder.encode(authorUid, "UTF-8")}"
+        return d1Request("/v1/highlights$query", "GET", null, timeoutMs)
+    }
+
+    suspend fun createD1Highlight(
+        highlight: JSONObject,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> = d1Request("/v1/highlights", "POST", highlight, timeoutMs)
+
+    suspend fun updateD1Highlight(
+        highlightId: String,
+        highlight: JSONObject,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (highlightId.isBlank()) return Result.failure(IllegalArgumentException("Highlight ID is empty."))
+        return d1Request("/v1/highlights/${URLEncoder.encode(highlightId, "UTF-8")}", "PUT", highlight, timeoutMs)
+    }
+
+    suspend fun deleteD1Highlight(
+        highlightId: String,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (highlightId.isBlank()) return Result.failure(IllegalArgumentException("Highlight ID is empty."))
+        return d1Request("/v1/highlights/${URLEncoder.encode(highlightId, "UTF-8")}", "DELETE", null, timeoutMs)
+    }
+
+    suspend fun fetchD1Stories(
+        authorUid: String? = null,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        val query = if (authorUid.isNullOrBlank()) "" else "?authorUid=${URLEncoder.encode(authorUid, "UTF-8")}"
+        return d1Request("/v1/stories$query", "GET", null, timeoutMs)
+    }
+
+    suspend fun createD1Story(
+        story: JSONObject,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> = d1Request("/v1/stories", "POST", story, timeoutMs)
+
+    suspend fun markD1StoryViewed(
+        storyId: String,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (storyId.isBlank()) return Result.failure(IllegalArgumentException("Story ID is empty."))
+        return d1Request("/v1/stories/${URLEncoder.encode(storyId, "UTF-8")}/view", "POST", JSONObject(), timeoutMs)
+    }
+
+    suspend fun setD1StoryLike(
+        storyId: String,
+        liked: Boolean,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (storyId.isBlank()) return Result.failure(IllegalArgumentException("Story ID is empty."))
+        return d1Request(
+            "/v1/stories/${URLEncoder.encode(storyId, "UTF-8")}/like",
+            "PUT",
+            JSONObject().put("liked", liked),
+            timeoutMs
+        )
+    }
+
+    suspend fun deleteD1Story(
+        storyId: String,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (storyId.isBlank()) return Result.failure(IllegalArgumentException("Story ID is empty."))
+        return d1Request("/v1/stories/${URLEncoder.encode(storyId, "UTF-8")}", "DELETE", null, timeoutMs)
+    }
+
+    suspend fun fetchD1Posts(
+        limit: Int = 20,
+        before: String? = null,
+        authorUid: String? = null,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        val query = buildString {
+            append("?limit=")
+            append(limit.coerceIn(1, 50))
+            if (!before.isNullOrBlank()) {
+                append("&before=")
+                append(URLEncoder.encode(before, "UTF-8"))
+            }
+            if (!authorUid.isNullOrBlank()) {
+                append("&authorUid=")
+                append(URLEncoder.encode(authorUid, "UTF-8"))
+            }
+        }
+        return d1Request("/v1/posts$query", "GET", null, timeoutMs)
+    }
+
+    suspend fun fetchD1Reels(
+        limit: Int = 20,
+        before: String? = null,
+        authorUid: String? = null,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        val query = buildString {
+            append("?limit=")
+            append(limit.coerceIn(1, 50))
+            if (!before.isNullOrBlank()) {
+                append("&before=")
+                append(URLEncoder.encode(before, "UTF-8"))
+            }
+            if (!authorUid.isNullOrBlank()) {
+                append("&authorUid=")
+                append(URLEncoder.encode(authorUid, "UTF-8"))
+            }
+        }
+        return d1Request("/v1/reels$query", "GET", null, timeoutMs)
+    }
+
+    suspend fun createD1Reel(
+        reel: JSONObject,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> = d1Request("/v1/reels", "POST", reel, timeoutMs)
+
+    suspend fun fetchD1Post(
+        postId: String,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (postId.isBlank()) return Result.failure(IllegalArgumentException("Post ID is empty."))
+        return d1Request("/v1/posts/${URLEncoder.encode(postId, "UTF-8")}", "GET", null, timeoutMs)
+    }
+
+    suspend fun fetchD1Reel(
+        reelId: String,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (reelId.isBlank()) return Result.failure(IllegalArgumentException("Reel ID is empty."))
+        return d1Request("/v1/reels/${URLEncoder.encode(reelId, "UTF-8")}", "GET", null, timeoutMs)
+    }
+
+    suspend fun createD1Post(
+        post: JSONObject,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> = d1Request("/v1/posts", "POST", post, timeoutMs)
+
+    suspend fun setD1PostLike(
+        postId: String,
+        liked: Boolean,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (postId.isBlank()) return Result.failure(IllegalArgumentException("Post ID is empty."))
+        return d1Request(
+            "/v1/posts/${URLEncoder.encode(postId, "UTF-8")}/like",
+            "PUT",
+            JSONObject().put("liked", liked),
+            timeoutMs
+        )
+    }
+
+    suspend fun setD1PostSave(
+        postId: String,
+        saved: Boolean,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (postId.isBlank()) return Result.failure(IllegalArgumentException("Post ID is empty."))
+        return d1Request(
+            "/v1/posts/${URLEncoder.encode(postId, "UTF-8")}/save",
+            "PUT",
+            JSONObject().put("saved", saved),
+            timeoutMs
+        )
+    }
+
+    suspend fun addD1PostComment(
+        postId: String,
+        text: String,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (postId.isBlank()) return Result.failure(IllegalArgumentException("Post ID is empty."))
+        return d1Request(
+            "/v1/posts/${URLEncoder.encode(postId, "UTF-8")}/comments",
+            "POST",
+            JSONObject().put("text", text),
+            timeoutMs
+        )
+    }
+
+    suspend fun setD1CommentLike(
+        postId: String,
+        commentId: String,
+        liked: Boolean,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (postId.isBlank() || commentId.isBlank()) return Result.failure(IllegalArgumentException("Post and comment IDs are required."))
+        return d1Request(
+            "/v1/posts/${URLEncoder.encode(postId, "UTF-8")}/comments/${URLEncoder.encode(commentId, "UTF-8")}/like",
+            "PUT",
+            JSONObject().put("liked", liked),
+            timeoutMs
+        )
+    }
+
+    suspend fun deleteD1Comment(
+        postId: String,
+        commentId: String,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (postId.isBlank() || commentId.isBlank()) return Result.failure(IllegalArgumentException("Post and comment IDs are required."))
+        return d1Request(
+            "/v1/posts/${URLEncoder.encode(postId, "UTF-8")}/comments/${URLEncoder.encode(commentId, "UTF-8")}",
+            "DELETE",
+            null,
+            timeoutMs
+        )
+    }
+
+    suspend fun deleteD1Post(
+        postId: String,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (postId.isBlank()) return Result.failure(IllegalArgumentException("Post ID is empty."))
+        return d1Request("/v1/posts/${URLEncoder.encode(postId, "UTF-8")}", "DELETE", null, timeoutMs)
+    }
+
+    private suspend fun d1Request(
+        path: String,
+        method: String,
+        payload: JSONObject?,
+        timeoutMs: Long
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val baseUrl = runCatching { requireConfiguredBaseUrl() }
+            .getOrElse { return@withContext Result.failure(it) }
+        try {
+            val result = withTimeout(timeoutMs) {
+                executeWithAuthAndRetry(maxAttempts = 3) { token ->
+                    val body = payload?.toString()?.toRequestBody(JSON_MEDIA_TYPE)
+                    val request = Request.Builder()
+                        .url(KindredMediaConfig.buildEndpoint(baseUrl, path))
+                        .header("Authorization", "Bearer $token")
+                        .method(method, body)
+                        .build()
+                    executeCall(request).use { response ->
+                        val bodyText = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) throw parseWorkerError(response.code, bodyText)
+                        if (bodyText.isBlank()) JSONObject() else JSONObject(bodyText)
+                    }
+                }
+            }
+            Result.success(result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 

@@ -1,9 +1,14 @@
+import { handleD1ProfileRequest } from "./d1Social.ts";
+import { handleD1PostRequest } from "./d1Posts.ts";
+import { handleD1StoryRequest, purgeExpiredD1Stories } from "./d1Stories.ts";
+import { handleD1HighlightRequest } from "./d1Highlights.ts";
+import { handleFirestoreMigrationRequest, runScheduledFirestoreMigrationBatch } from "./firestoreMigration.ts";
 import {
   deletePublicMediaFromCloudinary,
   getCloudinaryConfig,
   uploadPublicMediaToCloudinary,
 } from "./cloudinary.ts";
-import { HttpFirebaseAdminBackend, verifyAdminRequest } from "./firebaseAdmin.ts";
+import { getAllowedAdminEmails, hasAdminOrModeratorRecord, HttpFirebaseAdminBackend, verifyAdminRequest } from "./firebaseAdmin.ts";
 import type { FirebaseAdminBackend } from "./firebaseAdmin.ts";
 import { extractBearerToken, verifyFirebaseIdToken } from "./firebaseAuth.ts";
 import { createSignedPrivateMediaUrl, verifySignedPrivateMediaParams } from "./signing.ts";
@@ -623,7 +628,67 @@ export async function handleRequest(
         privateBucketBound: Boolean(env.KINDRED_PRIVATE),
         cloudinaryConfigured: Boolean(getCloudinaryConfig(env)),
         signingConfigured: Boolean(env.MEDIA_SIGNING_SECRET?.trim()),
+        d1DatabaseBound: Boolean(env.DB),
         testCommunityConfigured: isServiceAccountConfigured(env),
+      });
+    }
+
+    if (path.startsWith("/v1/highlights")) {
+      const backend = resolveAdminBackend(env, deps);
+      return await handleD1HighlightRequest(request, env, {
+        nowMs: deps.nowMs?.() ?? Date.now(),
+        nowSec: deps.nowSec,
+        fetcher: deps.fetcher,
+        overrideKeyByKid: deps.overrideKeyByKid,
+        // Existing Firestore policy grants this override to admins, not moderators.
+        isAdmin: async (uid, email, emailVerified) => {
+          if (emailVerified && email && getAllowedAdminEmails(env).has(email.toLowerCase())) return true;
+          return hasAdminOrModeratorRecord(backend, uid);
+        },
+      });
+    }
+
+    if (path.startsWith("/v1/stories")) {
+      const backend = resolveAdminBackend(env, deps);
+      return await handleD1StoryRequest(request, env, {
+        nowMs: deps.nowMs?.() ?? Date.now(),
+        nowSec: deps.nowSec,
+        fetcher: deps.fetcher,
+        overrideKeyByKid: deps.overrideKeyByKid,
+        isStaff: async (uid, email, emailVerified) => {
+          if (emailVerified && email && getAllowedAdminEmails(env).has(email.toLowerCase())) return true;
+          return hasAdminOrModeratorRecord(backend, uid);
+        },
+      });
+    }
+
+    if (path.startsWith("/v1/posts") || path.startsWith("/v1/reels")) {
+      const backend = resolveAdminBackend(env, deps);
+      return await handleD1PostRequest(request, env, {
+        nowMs: deps.nowMs?.() ?? Date.now(),
+        nowSec: deps.nowSec,
+        fetcher: deps.fetcher,
+        overrideKeyByKid: deps.overrideKeyByKid,
+        isStaff: async (uid, email, emailVerified) => {
+          if (emailVerified && email && getAllowedAdminEmails(env).has(email.toLowerCase())) return true;
+          return hasAdminOrModeratorRecord(backend, uid);
+        },
+      });
+    }
+
+    if (path.startsWith("/v1/profile")) {
+      const backend = resolveAdminBackend(env, deps);
+      return await handleD1ProfileRequest(request, env, {
+        nowMs: deps.nowMs?.() ?? Date.now(),
+        nowSec: deps.nowSec,
+        fetcher: deps.fetcher,
+        overrideKeyByKid: deps.overrideKeyByKid,
+        // Keep existing Firestore staff records authoritative until the staff
+        // directory is explicitly migrated into D1.
+        isStaff: async (uid, email, emailVerified) => {
+          if (emailVerified && email && getAllowedAdminEmails(env).has(email.toLowerCase())) return true;
+          return hasAdminOrModeratorRecord(backend, uid);
+        },
       });
     }
 
@@ -658,6 +723,15 @@ export async function handleRequest(
       await verifyAdminRequest(request, env, backend, deps);
       await refreshFeedSnapshots(env, backend);
       return jsonResponse({ ok: true, message: "Feed snapshots refreshed in KV" });
+    }
+
+    if (path.startsWith("/admin/firestore-migration/")) {
+      const backend = new HttpFirebaseAdminBackend(env, {
+        fetcher: deps.fetcher,
+        nowSec: deps.nowSec,
+      });
+      await verifyAdminRequest(request, env, backend, deps);
+      return await handleFirestoreMigrationRequest(request, env, backend);
     }
 
     if (path.startsWith("/admin/test-community/")) {
@@ -778,11 +852,22 @@ export async function handleRequest(
 }
 
 export async function handleScheduled(
-  _controller: ScheduledControllerLike,
+  controller: ScheduledControllerLike,
   env: Env,
   _ctx?: ExecutionContextLike,
   deps: WorkerRuntimeDeps = {}
 ): Promise<void> {
+  if (controller.cron === "*/1 * * * *") {
+    if (!env.DB || !isServiceAccountConfigured(env)) return;
+    const migrationBackend = new HttpFirebaseAdminBackend(env, {
+      fetcher: deps.fetcher,
+      nowSec: deps.nowSec,
+    });
+    await runScheduledFirestoreMigrationBatch(env, migrationBackend);
+    return;
+  }
+  const nowMs = deps.nowMs?.() ?? Date.now();
+  if (env.DB) await purgeExpiredD1Stories(env, nowMs).catch(() => 0);
   if (!deps.adminBackend && !isServiceAccountConfigured(env)) {
     return;
   }
@@ -796,7 +881,7 @@ export async function handleScheduled(
     forceManual: false,
     maxActions: 6,
     fetcher: deps.fetcher,
-    nowMs: deps.nowMs?.() ?? Date.now(),
+    nowMs,
   });
   await refreshFeedSnapshots(env, backend).catch(() => undefined);
 }

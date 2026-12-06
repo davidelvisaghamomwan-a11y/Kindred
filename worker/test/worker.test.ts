@@ -236,6 +236,7 @@ test("GET /health returns capability flags", async () => {
   assert.equal(body.privateBucketBound, true);
   assert.equal(body.cloudinaryConfigured, true);
   assert.equal(body.signingConfigured, true);
+  assert.equal(body.d1DatabaseBound, false);
 });
 
 test("Firebase ID token verification supports JWKS fetch and rejects expired/invalid/wrong-aud tokens", async () => {
@@ -744,4 +745,16 @@ test("Private fallback prefix in KINDRED_PUBLIC works when KINDRED_PRIVATE is un
     env
   );
   assert.equal(leakProbeRes.status, 403);
+});
+
+
+test("D1 profile API fails closed when the database binding is missing", async () => {
+  const { env } = createBaseEnv();
+  const response = await handleRequest(
+    new Request("https://kindred-media-api.example.workers.dev/v1/profile/me", { method: "PUT" }),
+    env
+  );
+  assert.equal(response.status, 503);
+  const body = await response.json() as Record<string, unknown>;
+  assert.equal(body.error, "D1_NOT_CONFIGURED");
 });

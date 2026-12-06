@@ -1,0 +1,284 @@
+# Kindred Firestore → Cloudflare D1 migration inventory
+
+Status: staged implementation in progress. This document records the source inventory, initial D1 schema, authenticated profile API, and remaining cutover work on `migration/d1-social-data`. The branch is not deployed to production and no Firestore data has been moved or deleted.
+
+## Existing architecture confirmed
+
+- Firebase Authentication is used by the Android app to obtain Firebase ID tokens.
+- The Cloudflare Worker verifies Firebase ID tokens for protected API requests.
+- Photos, videos, audio and other media are already handled through the Worker and Cloudflare R2.
+- The Android app still has extensive direct Firestore access in `KindredRepository`, `SocialAndMediaRepository`, matching services and the background service.
+- `FeedAndDiscoveryDataSource` currently defaults to Firestore; its Cloudflare feed flag is false by default.
+- The Worker exposes media/admin/test-community functionality and retains Firestore admin/backend code for existing features.
+- The Worker TypeScript `Env` interface and `wrangler.toml` declare the D1 `DB` binding. Authenticated profile, posts/reels, stories, and highlights handlers are present on the migration branch; coverage and Android repository integration remain incomplete.
+
+## Firestore collection inventory
+
+Names below are actual collection identifiers found in source calls. Some are nested collections; the list is not a claim that every name is a top-level collection.
+
+### Accounts and profiles
+- `users/{uid}` — private user/account document; nested `favorites`, `fcmTokens`.
+- `publicProfiles/{uid}` — public-facing profile documents; nested `videos`.
+- `profiles` — used by geohash profile index.
+- `usernames/{normalizedUsername}` — username claims/uniqueness.
+- `presence/{uid}` — online/presence state.
+- `fcmTokens` — nested under users.
+
+### Social graph, matching and safety
+- `follows`
+- `friendRequests`
+- `friendships`
+- `blocks`
+- `swipes`
+- `profileLikes`
+- `profileViews`
+- `favorites` — nested under users.
+- `matches/{matchId}` — nested `messages`, `typing`, `calls`.
+- `calls` — nested under matches; nested `audioChunks` and `videoFrames` occur below calls.
+
+### Posts, comments, stories and media metadata
+- `feedPosts/{postId}` — nested `comments`; post media chunk documents are also written/read through media chunk helpers.
+- `videoPosts/{postId}` — nested `comments`.
+- `stories/{storyId}` — nested `viewers` and `mediaChunks`.
+- `highlights`
+- `videos` — nested under public profiles.
+- `comments` — collection identifier referenced in post comment handling (actual comments are nested under feedPosts/videoPosts).
+- `mediaChunks` — nested chunk storage metadata helper path.
+
+### Discovery and location
+- `geoCells/{cellId}/profiles/{uid}` — geohash-indexed discoverable profiles.
+
+### Notifications, moderation and administration
+- `adminActivityLog`
+- `admins/{uid}`
+- `moderators/{uid}`
+- `reports`
+- `moderationNotices`
+- `dismissedActivity`
+- `verifications`
+
+## Main source owners
+
+- `app/src/main/java/com/example/data/KindredRepository.kt`: profiles, account bootstrap/update, usernames, discoverability, swipes, matches, messages, presence, blocks, FCM token records and profile-related data.
+- `app/src/main/java/com/example/data/SocialAndMediaRepository.kt`: follows/friend requests/friendships, profile views/likes/favorites, stories/highlights, feed/video posts, comments, reports and moderation/admin activity.
+- `app/src/main/java/com/example/service/MatchingLogicService.kt`: matching reads across users, public profiles, swipes and blocks.
+- `app/src/main/java/com/example/service/GeoHashMatchingService.kt`: geohash profile index reads/writes.
+- `app/src/main/java/com/example/notifications/KindredBackgroundService.kt`: live Firestore listeners for matches/calls, own posts, follows, stories and comments, plus story expiry cleanup.
+- `app/src/main/java/com/example/data/FeedAndDiscoveryDataSource.kt`: optional Worker feed offload, currently disabled by default.
+
+## D1 design direction
+
+Use relational tables for high-value query relationships and authorization checks, with stable Firebase UID strings as primary identifiers. Keep variable/legacy profile and post payload fields in JSON columns during the first compatibility phase where appropriate. Likely table groups:
+
+- `users`, `public_profiles`, `usernames`, `presence`
+- `follows`, `friend_requests`, `friendships`, `blocks`, `swipes`, `profile_likes`, `profile_views`, `favorites`
+- `posts` (or separate feed/video tables), `comments`, `stories`, `story_views`, `highlights`
+- `matches`, `messages`, `typing_status`, `calls`, `call_audio_chunks`, `call_video_frames`
+- `geo_profiles`, `reports`, `moderation_notices`, `admin_activity_log`, `notifications`, `fcm_tokens`, `verifications`
+
+The initial executable schema is in `worker/migrations/0001_social_schema.sql`. It is still a compatibility-first starting point: payload fields and timestamp representation must be validated against actual Firestore documents before export/import, and relation tables must be populated consistently.
+
+## Security invariants for the migration
+
+1. Never trust a client-supplied UID as the acting identity. Derive the viewer UID from the verified Firebase ID token in the Worker.
+2. Enforce private-account visibility server-side for every profile, post, story, video, and media metadata read. A private profile must not become readable merely because its media URL is known.
+3. Enforce blocks in both directions where current behavior requires it; do not expose blocked users' content or interactions.
+4. Check post/story ownership before edits/deletes, and participant membership before match/message/call reads or writes.
+5. Keep private media in the private R2 bucket and continue using signed, short-lived access; do not turn private objects into public URLs.
+6. Use transactions/unique constraints for username claims, follow edges, likes, counters and match creation to avoid duplicate/racy writes.
+7. Keep Firebase Auth and token verification in place during this migration. Do not delete Firestore or its data until a verified export, import, parity checks and rollback plan exist.
+
+## Migration sequence
+
+1. Complete field/path inventory from all model serializers and repository methods.
+2. Refine versioned D1 SQL migrations and indexes against the complete serialization and collection-path inventory.
+3. Extend authenticated Worker APIs feature-by-feature, with authorization and parity tests; only the profile endpoints exist today.
+4. Add an export/import tool that preserves document IDs, nested paths and timestamps; make it resumable and idempotent.
+5. Update Android repositories to call the Worker, retaining Firebase Auth only for identity/token issuance.
+6. Migrate one feature group at a time; verify parity, privacy rules, pagination, realtime replacements and background notifications.
+7. Only after production validation, stop Firestore reads/writes and consider decommissioning Firestore.
+
+## Important scope limits
+
+- No Firestore data has been copied or deleted.
+- No Android Firestore calls have been redirected yet.
+- No D1 SQL schema has been applied to the live `kindred-social-db` database.
+- No Worker deployment has been triggered by this discovery document.
+- Do not merge this branch or remove Firestore until the implementation and migration have passed tests.
+
+
+## Kotlin model field inventory
+
+These fields are defined by the current Kotlin data models. They are the compatibility contract to preserve when designing D1 columns/JSON payloads. Optional fields must remain nullable where shown; timestamps are currently Firestore `Timestamp` values.
+
+### Identity and profiles
+
+- `PrivateUser`: `userId`, `email`, `interestedIn`, `minAgePref`, `maxAgePref`, `maxDistanceKm`, `hideOnlineStatus`, `exactLatitude`, `exactLongitude`, `createdAt`, `updatedAt`, `isTestAccount`, `testCommunityId`.
+- `PublicProfile`: `userId`, `displayName`, `age`, `dateOfBirth`, `gender`, `bio`, `cityLabel`, `country`, `coarseLatitude`, `coarseLongitude`, `geohash`, `geohash3`, `geohash4`, `interests`, `photoDataUrl`, `photoStoragePath`, `profilePhotos`, `photoStoragePaths`, `avatarSeed`, `discoverable`, `profileCompleted`, `suspended`, `hideOnlineStatus`, `photosVisibility`, `videosVisibility`, `infoVisibility`, `username`, `usernameChangeMonth`, `usernameChangesInMonth`, `pronouns`, `profileLink`, `pageInfo`, `category`, `isVerified`, `verifiedTier`, `isTestAccount`, `testCommunityId`, `pinnedPostIds`, `createdAt`, `updatedAt`.
+- `ProfileVerificationRecord`: `userId`, `phoneNumberMasked`, `phoneVerified`, `phoneVerifiedAt`, `selfieDataUrl`, `selfieStoragePath`, `selfieCaptured`, `selfieCapturedAt`, `planId`, `planTitle`, `planPriceDisplay`, `billingProductId`, `billingPurchaseToken`, `billingOrderId`, `paymentStatus`, `verificationStatus`, `paidUntilMs`, `updatedAt`.
+
+### Social graph and matching
+
+- `FollowRecord`: `followerUid`, `followingUid`, `followerName`, `followerPhoto`, `createdAt`.
+- `FriendRequestRecord`: `fromUid`, `toUid`, `status`, `createdAt`, `updatedAt`.
+- `FriendshipRecord`: `participantUids`, `createdBy`, `createdAt`.
+- `SwipeRecord`: `fromUserId`, `toUserId`, `direction`, `createdAt`.
+- `BlockRecord`: `blockerUid`, `blockedUid`, `reason`, `createdAt`.
+- `ProfileLikeRecord`: `fromUid`, `toUid`, `createdAt`.
+- `ProfileViewRecord`: `viewerUid`, `targetUid`, `viewerName`, `viewerPhoto`, `viewedAt`.
+- `FavoriteRecord`: `userId`, `targetUid`, `displayName`, `age`, `cityLabel`, `country`, `photoDataUrl`, `createdAt`.
+- `MatchRecord`: `participantUids`, `createdBy`, `conversationType`, `lastMessageText`, `lastMessageSenderId`, `lastMessageAt`, `lastMessageReadByUids`, `disappearingTtlSeconds`, `createdAt`, `updatedAt`.
+
+### Messaging and calls
+
+- `ChatMessage`: `matchId`, `senderId`, `participantUids`, `text`, `messageType`, `mediaDataUrl`, `mediaStoragePath`, `thumbnailDataUrl`, `thumbnailStoragePath`, `mediaMimeType`, `mediaChunkCount`, `mediaByteSize`, `mediaGifId`, `mediaDurationSec`, `replyToMessageId`, `replyToSenderId`, `replyToText`, `replyToType`, `storyId`, `storyAuthorUid`, `storyPreviewUrl`, `storyPreviewCaption`, `deletedForUids`, `unsent`, `unsentAt`, `readByUids`, `readAt`, `disappearingSeconds`, `viewOnce`, `openedByRecipient`, `expiresAtMs`, `createdAt`.
+- `TypingStatus`: `matchId`, `userId`, `isTyping`, `updatedAt`.
+- `CallSession`: `matchId`, `callerUid`, `calleeUid`, `participantUids`, `callType`, `status`, `callerMuted`, `calleeMuted`, `callerCameraOn`, `calleeCameraOn`, `endedAtMs`, `createdAt`, `updatedAt`.
+- `CallAudioChunk`: `matchId`, `callId`, `senderUid`, `participantUids`, `seq`, `sampleRateHz`, `audioBase64`, `createdAt`.
+- `CallVideoFrame`: `matchId`, `callId`, `senderUid`, `participantUids`, `seq`, `frameBase64`, `createdAt`.
+- `MediaChunkRecord`: `ownerUid`, `participantUids`, `seq`, `dataBase64`, `createdAt`.
+
+### Feed, video, comments and stories
+
+- `FeedPost`: `postId`, `userId`, `authorId`, `authorName`, `authorPhoto`, `authorCountry`, `authorCity`, `caption`, `mediaType`, `mediaDataUrl`, `mediaStoragePath`, `mediaUrl`, `mediaUrls`, `mediaStoragePaths`, `thumbnailDataUrl`, `thumbnailStoragePath`, `mediaMimeType`, `mediaDurationSec`, `mediaByteSize`, `chunkCount`, `likedByUids`, `likesCount`, `savedByUids`, `commentCount`, `commentsCount`, `location`, `isTestAccount`, `testCommunityId`, `createdAt`.
+- `VideoPost`: `userId`, `authorName`, `authorPhoto`, `authorCountry`, `caption`, `mediaDataUrl`, `mediaStoragePath`, `thumbnailDataUrl`, `thumbnailStoragePath`, `mediaMimeType`, `mediaDurationSec`, `mediaByteSize`, `chunkCount`, `likedByUids`, `savedByUids`, `commentCount`, `isSponsored`, `sponsorCtaLabel`, `sponsorUrl`, `sponsorBrandName`, `createdAt`.
+- `FeedComment`: `postId`, `userId`, `authorId`, `authorName`, `authorPhoto`, `text`, `likedByUids`, `replyToCommentId`, `replyToAuthorName`, `replyToText`, `createdAt`.
+- `StoryItem`: `userId`, `authorName`, `authorPhoto`, `authorCountry`, `mediaType`, `mediaDataUrl`, `mediaStoragePath`, `thumbnailDataUrl`, `thumbnailStoragePath`, `caption`, `mediaDurationSec`, `chunkCount`, `viewerUids`, `likedByUids`, `expiresAt`, `expiresAtMs`, `isTestAccount`, `testCommunityId`, `createdAt`.
+- `StoryHighlight`: `userId`, `title`, `coverUrl`, `coverStoragePath`, `storyItems`, `createdAt`.
+- `ProfileVideoItem`: `userId`, `caption`, `mediaDataUrl`, `mediaStoragePath`, `thumbnailDataUrl`, `thumbnailStoragePath`, `mediaMimeType`, `mediaDurationSec`, `mediaByteSize`, `chunkCount`, `createdAt`.
+
+### Moderation, presence and devices
+
+- `UserPresence`: `userId`, `online`, `hideOnlineStatus`, `lastSeenAt`, `updatedAt`.
+- `FcmTokenRecord`: `userId`, `token`, `platform`, `updatedAt`.
+- `ReportRecord`: `reporterUid`, `reportedUid`, `reason`, `details`, `sourceSurface`, `matchId`, `status`, `resolvedBy`, `resolvedAt`, `createdAt`.
+- `ModerationNoticeRecord`: `targetUid`, `moderatorUid`, `contentType`, `contentId`, `contentPreview`, `reason`, `details`, `read`, `createdAt`.
+- `AdminActivityLogRecord`: `actorUid`, `actorEmail`, `action`, `targetUid`, `contentId`, `contentType`, `reason`, `details`, `relatedReportId`, `createdAt`.
+
+## Data-model cautions identified
+
+- The models currently contain legacy `*DataUrl` fields alongside R2 storage path fields. Migration must preserve existing records but must not copy large media payloads into D1; determine whether legacy data URLs exist in actual Firestore documents and migrate those media bytes to R2 before dropping any such payload field.
+- Several models store UID collections as arrays (`participantUids`, `likedByUids`, `savedByUids`, `viewerUids`, `readByUids`, `deletedForUids`). For scalable D1 queries and authorization, normalize these into relation tables rather than relying on JSON array scans.
+- Profile visibility is split across `photosVisibility`, `videosVisibility`, `infoVisibility`, and `discoverable`. Do not collapse these into one generic private flag.
+- `PrivateUser` contains exact latitude/longitude and preferences. These must remain private and must never be returned by public profile endpoints.
+- Messaging includes disappearing-message and view-once semantics; these need explicit server-side enforcement, not just client-side hiding.
+- Calls and media chunk models currently contain base64 payload fields. These are not suitable for D1 long-term storage; inspect usage and move binary payloads to appropriate media/streaming storage while retaining metadata and participant authorization.
+
+
+## Migration branch implementation status (2026-12-06)
+
+The following changes exist only on `migration/d1-social-data`:
+
+- `worker/migrations/0001_social_schema.sql`: initial relational D1 schema and indexes. This creates empty schema only; no live D1 migration has been applied.
+- `worker/wrangler.toml`: D1 binding `DB` points to `kindred-social-db` (database ID `6ec765cf-65e9-404c-8141-9842b50e3308`).
+- `worker/src/types.ts`: optional `DB?: D1Database` environment binding to keep existing tests and deployments without D1 backward-compatible.
+- `worker/src/d1Social.ts`: authenticated profile read/write API:
+  - `PUT /v1/profile/me` writes the signed-in user's public profile.
+  - `GET /v1/profile/{uid}` returns a profile subject to server-side block, private-account, follower, friendship, match and section-visibility checks.
+  - Caller identity comes from a verified Firebase ID token, never a caller-supplied UID.
+  - Missing D1 binding fails closed with `503 D1_NOT_CONFIGURED`.
+- `worker/src/index.ts`: routes the two profile endpoints and reports `d1DatabaseBound` from `GET /health`.
+- `app/.../KindredMediaApiClient.kt`: adds authenticated Android client methods for the two profile endpoints and exposes the D1 health flag. These methods are not yet wired into the live repositories.
+- `.github/workflows/deploy-worker.yml`: adds type-check/unit-test validation on the migration branch while explicitly skipping deployment unless the ref is `main`.
+
+### Important implementation boundary
+
+Only the profile endpoints are implemented so far. Posts, reels, comments, likes, follows, stories, messages, notifications, moderation and other social operations still use their existing paths until each has a compatible Worker endpoint, Android adapter, parity tests and security checks. Do not turn on a global D1 feature flag or remove Firestore calls yet.
+
+### Verification status
+
+The first Worker CI run exposed two Firestore query-shape type errors in `feedWorker.ts` and one clock-argument type mismatch in the D1 profile handler. These were corrected. GitHub Actions subsequently reported **TypeScript type-check success and Worker unit-test success** for commit `74a5e2fe71099925ac97f6b9aed3ec8fec28ada4`. A SQLite schema-validation step has now been added to CI and is awaiting its first run.
+
+### Safe cutover sequence
+
+1. Complete Worker type-checks and unit tests.
+2. Add D1 schema validation and endpoint tests (including private-account denial, blocked-user denial, follower access, friendship/match visibility, and user isolation).
+3. Implement Android repository adapters and route each feature behind a per-feature migration flag with explicit fallback behavior.
+4. Export Firestore data, transform legacy records, move any remaining inline media to R2, import into D1, and verify record counts and representative reads.
+5. Run staged parity and security checks while Firestore remains intact.
+6. Only after explicit approval, switch production reads/writes and retain a rollback path. Never delete Firestore data as part of this migration branch work.
+
+## Moderator and administrator parity checkpoint
+
+- The current Firestore rules define one staff predicate that accepts a document in either `admins/{uid}` or `moderators/{uid}`, plus the verified configured administrator email. This is the existing policy baseline; moderator permissions must not be silently reduced during the migration.
+- Worker admin routes continue to verify the Firebase ID token and check both staff collections. Test-community/admin operations therefore retain the existing moderator-or-admin gate on the migration branch.
+- D1 profile reads now preserve staff visibility for restricted profile sections. During the transition, the Worker checks the existing Firestore staff records so moderators do not lose this access before the staff directory is imported. After the staff records are migrated, the D1 `admins` and `moderators` tables provide the same role check.
+- Worker tests cover moderator record access, administrator record access, ordinary-user denial, restricted-profile staff visibility, and the absence of a staff bypass for ordinary users.
+- The latest Worker CI run for commit `7a42aa5fed44f9fc26a565c75324ec8485bcc655` passed type-checking, schema validation, and all 33 executed tests (38 total, 5 skipped).
+- The migration branch remains non-production: the deployment job is intentionally skipped on this branch. Android APK build and unit tests are tracked separately and must pass before any release decision.
+- Before cutover, the export/import must include every `admins/{uid}` and `moderators/{uid}` record and verify counts and representative access checks. Do not remove the Firestore staff records until that parity check passes.
+
+## Feed offload safety hold
+
+- The former `/feed`, `/reels`, and `/discovery` KV endpoints returned global snapshots without authenticating a viewer or applying per-viewer block/private-profile checks. The snapshot writer also copied entire Firestore collections into public-readable KV values.
+- These endpoints now fail closed with HTTP 503 (`FEED_OFFLOAD_NOT_READY`) until an authenticated, per-viewer privacy-filtered D1 feed is implemented. The Android `CloudflareWorkerFeedDataSource` already falls back to the existing Firestore repository when the Worker returns a non-success response; its feature flag remains disabled by default.
+- The scheduled/admin snapshot refresh now deletes the three legacy KV snapshot keys instead of repopulating them. This avoids leaving unfiltered feed, reel, or discovery data available in KV after the change is deployed.
+- Do not re-enable the feed offload flag until the replacement verifies Firebase identity, block relationships in both directions, private-account/follower access, profile section visibility, pagination, and test-community boundaries server-side.
+
+## D1 feed-post API stage (staged; Android repositories not switched)
+
+- Added authenticated `/v1/posts` create/list endpoints and per-post like, save, comment list/create, comment like/delete, and post delete operations.
+- Firebase UID is derived from the verified ID token. Client-supplied author IDs and author names are ignored; author metadata comes from the authenticated user's stored profile.
+- Post media references are R2 object keys only, must be under the authenticated owner's `feed_posts` or `reels` directory, and cannot contain inline base64 data or arbitrary external URLs.
+- Feed reads enforce two-way block checks, private/non-discoverable profile follower access, test-community membership, and moderation staff access on the Worker. Pagination uses a stable timestamp-plus-ID cursor.
+- Post and comment likes/saves are normalized into relation tables. Moderator removals write the admin activity log and moderation notice tables.
+- Android `KindredMediaApiClient` now has authenticated adapters and client tests for feed retrieval, create, like, save, comments, and deletion. These methods are not yet wired into the production repositories; Firestore remains the active fallback.
+- Required next validation before enabling: apply the migration only to a non-production D1 test database, run route-level integration tests with realistic D1 fixtures, verify media authorization and moderator audit behaviour, then compare Android model rendering and repository behaviour. Do not flip the feed feature flag or migrate live traffic yet.
+
+## D1 stories API stage (staged; Android repositories not switched)
+
+- Added authenticated story creation/listing, view recording, likes, and owner/staff deletion using the existing `stories`, `story_views`, and `story_likes` D1 tables.
+- Story expiry is assigned server-side at 24 hours; expired stories are excluded from reads. The creator's initial view is recorded in the normalized view table.
+- Story media and thumbnails must exist in the public R2 bucket and use the authenticated owner's `users/{uid}/stories/` key prefix. Inline media payloads and external URLs are not accepted as media references.
+- Reads enforce block relationships, private/non-discoverable profile follower access, test-community membership, and moderator/admin access. Staff removals are audited and create a moderation notice.
+- Android `KindredMediaApiClient` has authenticated methods for listing, creating, viewing, liking, and deleting stories. The current Android story repository still uses Firestore until a parity-tested adapter is wired.
+- Expired-story R2 cleanup and story highlights migration remain separate work; do not remove Firestore stories or media before export/import verification.
+
+## APK release workflow safety
+
+- The migration branch's APK workflow now publishes GitHub Releases only when `github.ref == refs/heads/main`. Migration-branch builds can still build APK artifacts for validation, but cannot intentionally replace the public latest release after this workflow change is active.
+
+- The Worker's 15-minute scheduled handler now purges expired D1 story rows and their owner-scoped R2 media in bounded batches, even when Firebase Admin service-account configuration is absent. Failed R2 cleanup leaves the expired row for a later retry.
+- Worker CI for the story cleanup stage passed type-checking, schema validation, and 47 executed tests (52 total, 5 skipped, 0 failed).
+- The APK workflow now cancels superseded builds per branch to avoid a backlog and publishes releases only from `main`. Earlier migration-branch runs had already created build tags before the release guard was added; the guard prevents future migration runs from publishing.
+
+## D1 story highlights stage (staged; Android repository not switched)
+
+- Added authenticated highlight create/list/read/update/delete endpoints backed by `story_highlights`.
+- Highlight owners can manage their own highlights; the existing Firestore `isAdmin()` override is preserved, including both administrator and moderator records. Reads apply block, private/non-discoverable profile, and test-community checks.
+- Story item snapshots are allow-listed and must reference media owned by the highlight owner in their R2 stories folder. Referenced media must exist in R2; inline base64 content is rejected.
+- Expired-story cleanup and manual story deletion now retain media keys still referenced by persistent highlights. This prevents a 24-hour story expiry from breaking a saved highlight.
+- Android `KindredMediaApiClient` has authenticated highlight adapters and tests. The production highlight repository remains on Firestore pending full parity and import validation.
+
+## Android feed adapter and final privacy parity notes
+
+- `CloudflareWorkerFeedDataSource` now has an authenticated D1 read adapter for posts and reels. It maps R2 object keys to Worker media URLs and preserves viewer like/save state, test-account metadata, and timestamps.
+- The adapter remains disabled by default. When enabled for testing, it falls back to Firestore on D1 errors or empty results. Discovery remains on Firestore because a secure D1 discovery query is not yet implemented.
+- The legacy unauthenticated `/feed` and `/reels` snapshot calls were removed from the Android adapter. No viewer UID is sent as an authorization claim; the Worker derives it from the verified Firebase token.
+- D1 post, comment, and story responses now independently enforce photo and info section visibility for author metadata, in addition to private-account, block, and test-community checks. Moderators/admins retain the staff bypass.
+- Android unit tests are now blocking and run before any main-branch APK release. APK builds are limited to Android source/build configuration changes; Worker-only changes no longer queue redundant APK builds.
+
+
+## Latest continuation update
+
+- Added `worker/scripts/apply-d1-schema.sh` on this branch. It requires the explicit environment confirmation `CONFIRM_KINDRED_D1_SCHEMA=apply`, applies only `0001_social_schema.sql` to the named remote D1 database, then prints a core-table verification query.
+- The script is deliberately not run automatically: applying the remote schema requires an explicit operator approval and a verified Cloudflare session.
+- The D1 schema remains an empty-schema operation only. No Firestore export/import has been run, and no existing Firestore records have been changed or deleted.
+- D1 feed offload remains disabled by default in Android. Do not enable it until the D1 database has been populated and privacy/parity tests pass.
+- The migration branch remains separate from `main`; no production deployment or cutover is authorized by this update.
+
+## Remote schema apply guard
+
+- `worker/scripts/apply-d1-schema.sh` is a manual, guarded operation only. It pins the database name and expected D1 ID, verifies both against `worker/wrangler.toml`, and requires two explicit confirmation environment variables before any `--remote` command.
+- CI checks shell syntax and verifies the script exits before invoking Wrangler when either confirmation is absent.
+- The script has not been run against the remote database. No D1 tables have been applied to the live database by this migration work.
+
+## Live Cloudflare D1 schema application checkpoint (2026-12-06)
+
+- Verified the connected Cloudflare account contains the existing `kindred-social-db` database (ID `6ec765cf-65e9-404c-8141-9842b50e3308`, EU jurisdiction) and the existing `kindred-media-api` Worker is bound to it as `DB`.
+- Generated a pre-change D1 SQL export. At that time the database had zero application tables, so there were no D1 records to preserve; the export URL is temporary and is not treated as a durable user-data backup.
+- Applied `worker/migrations/0001_social_schema.sql` directly through the authenticated Cloudflare D1 API. The D1 query API confirmed each statement succeeded.
+- Verified the resulting schema contains the expected social tables (including users, public_profiles, private_users, follows, blocks, posts, comments, stories, matches, messages, notifications, moderators and admins). D1 reports zero rows in users, public_profiles, posts and stories; this is an empty destination schema, not a completed data migration.
+- Verified the Worker settings still contain the existing Firebase project/database configuration and a configured Google service-account secret binding. Firebase Authentication remains the app's identity/login provider; this migration does not replace Firebase Auth or migrate passwords.
+- The latest migration-branch APK workflow run for commit `61b9c6a5fe0607df7d682e428b15d5e9fb87b767` completed successfully: APK build and unit tests passed.
+- Firestore export, R2 media transfer where required, D1 import, record-count parity checks, and repository cutover are still outstanding. Firestore has not been modified or deleted. Do not enable D1-backed production reads/writes until these checks pass.
