@@ -38,6 +38,8 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.Source
+import org.json.JSONArray
+import org.json.JSONObject
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +80,7 @@ class SocialAndMediaRepository(
     private val auth: FirebaseAuth = Firebase.auth,
     private val cloudStorage: CloudMediaStorageService = CloudMediaStorageService(authProvider = { auth })
 ) {
+    private val d1ApiClient = KindredMediaApiClient()
     private val refreshedFeedPostsFlow = MutableSharedFlow<Pair<Long, List<FeedPost>>>(replay = 1, extraBufferCapacity = 16)
     private val refreshedStoriesFlow = MutableSharedFlow<List<StoryItem>>(replay = 1, extraBufferCapacity = 16)
     private val refreshedVideoFeedFlow = MutableSharedFlow<Pair<Long, List<VideoPost>>>(replay = 1, extraBufferCapacity = 16)
@@ -2342,6 +2345,10 @@ class SocialAndMediaRepository(
         var docPath = "feedPosts"
         return try {
             val uid = requireUserId()
+            if (FeedAndDiscoveryConfig.useCloudflareFeedOffload) {
+                return@withTimeout publishFeedPostToD1(uid, cleanCaption, rawPhotos, preparedVideo, onProgress)
+            }
+
             val postRef = db.collection("feedPosts").document()
             val postId = postRef.id
             docPath = postRef.path
@@ -2474,6 +2481,48 @@ class SocialAndMediaRepository(
         }
     }
 
+    private suspend fun publishFeedPostToD1(
+        uid: String,
+        caption: String,
+        rawPhotos: List<String>,
+        preparedVideo: PreparedVideoUpload?,
+        onProgress: (Float) -> Unit
+    ): Result<String> {
+        val uploadId = java.util.UUID.randomUUID().toString()
+        val mediaType = when { preparedVideo != null -> "VIDEO"; rawPhotos.isNotEmpty() -> "PHOTO"; else -> "NONE" }
+        val payload = JSONObject().put("caption", caption).put("mediaType", mediaType)
+        if (preparedVideo != null) {
+            val resolved = resolveVideoForFirestoreOrCloud(preparedVideo, CloudMediaStorageService.buildUserPath(uid, "feed_posts", "\u0024{uploadId}.mp4")) { onProgress(it * 0.88f) }
+            val path = resolved.storagePath ?: throw IllegalStateException("Video upload completed without an R2 storage reference.")
+            payload.put("mediaStoragePath", path).put("mediaMimeType", preparedVideo.mimeType.take(100))
+                .put("mediaDurationSec", preparedVideo.durationSec.coerceAtLeast(0L)).put("mediaByteSize", preparedVideo.sizeBytes.coerceAtLeast(0L))
+            val thumb = resolveThumbnailForFirestoreOrCloud(preparedVideo.thumbnailDataUrl, CloudMediaStorageService.buildUserPath(uid, "feed_posts", "\u0024{uploadId}_thumb.jpg"))
+            thumb?.storagePath?.let { payload.put("thumbnailStoragePath", it) }
+        } else if (rawPhotos.isNotEmpty()) {
+            val paths = JSONArray()
+            val total = rawPhotos.size.coerceAtLeast(1).toFloat()
+            rawPhotos.forEachIndexed { index, photo ->
+                val resolved = resolveImageForFirestoreOrCloud(
+                    rawImage = photo,
+                    remotePath = CloudMediaStorageService.buildUserPath(uid, "feed_posts", "\u0024{uploadId}_\u0024{index}.jpg"),
+                    maxDim = if (rawPhotos.size == 1) 1280 else 860,
+                    maxRawBytes = if (rawPhotos.size == 1) 580_000 else (480_000 / rawPhotos.size).coerceIn(55_000, 118_000),
+                    maxDataUrlChars = if (rawPhotos.size == 1) CloudMediaStorageService.MAX_INLINE_FIRESTORE_MEDIA_CHARS else CloudMediaStorageService.MAX_INLINE_FIRESTORE_PHOTO_LIST_CHARS,
+                    onProgress = { onProgress(((index + it) / total * 0.94f).coerceIn(0f, 0.94f)) }
+                )
+                val path = resolved.storagePath ?: throw IllegalStateException("Photo \u0024{index + 1} was not stored in R2; the D1 post was not created.")
+                paths.put(path)
+            }
+            if (rawPhotos.size == 1) payload.put("mediaStoragePath", paths.getString(0))
+            else payload.put("mediaStoragePaths", paths).put("mediaStoragePath", paths.getString(0))
+        }
+        onProgress(0.96f)
+        val response = d1ApiClient.createD1Post(payload).getOrElse { throw it }
+        val postId = response.optString("id").takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("D1 accepted the post request but did not return a post ID.")
+        onProgress(1f)
+        return Result.success(postId)
+    }
     /**
      * Pins/unpins one of the signed-in user's own feed posts on their public profile.
      * The profile document transaction makes the three-pin limit race-safe across devices.
