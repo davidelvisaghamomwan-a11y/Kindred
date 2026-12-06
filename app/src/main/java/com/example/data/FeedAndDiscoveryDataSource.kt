@@ -176,6 +176,7 @@ class CloudflareWorkerFeedDataSource(
             result.fold(
                 onSuccess = { payload ->
                     val posts = parseD1FeedPostsPayload(payload, viewerUid, KindredMediaConfig.defaultBaseUrl())
+                    Log.i(TAG, "D1 feed read succeeded: ${posts.size} posts")
                     if (posts.isNotEmpty()) {
                         socialRepo?.submitExternalRefreshedFeedPosts(posts)
                         Result.success(posts)
@@ -206,6 +207,7 @@ class CloudflareWorkerFeedDataSource(
             result.fold(
                 onSuccess = { payload ->
                     val reels = parseD1ReelsPayload(payload, viewerUid, KindredMediaConfig.defaultBaseUrl())
+                    Log.i(TAG, "D1 reels read succeeded: ${reels.size} reels")
                     if (reels.isNotEmpty()) {
                         socialRepo?.submitExternalRefreshedVideoFeed(reels)
                         Result.success(reels)
