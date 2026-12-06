@@ -266,3 +266,9 @@ The first Worker CI run exposed two Firestore query-shape type errors in `feedWo
 - The D1 schema remains an empty-schema operation only. No Firestore export/import has been run, and no existing Firestore records have been changed or deleted.
 - D1 feed offload remains disabled by default in Android. Do not enable it until the D1 database has been populated and privacy/parity tests pass.
 - The migration branch remains separate from `main`; no production deployment or cutover is authorized by this update.
+
+## Remote schema apply guard
+
+- `worker/scripts/apply-d1-schema.sh` is a manual, guarded operation only. It pins the database name and expected D1 ID, verifies both against `worker/wrangler.toml`, and requires two explicit confirmation environment variables before any `--remote` command.
+- CI checks shell syntax and verifies the script exits before invoking Wrangler when either confirmation is absent.
+- The script has not been run against the remote database. No D1 tables have been applied to the live database by this migration work.
