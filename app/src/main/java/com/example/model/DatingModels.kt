@@ -866,87 +866,15 @@ object KindredConstants {
     )
 }
 
-enum class BlueTickPlan(
-    val planId: String,
-    val productId: String,
-    val tier: String,
-    val title: String,
-    val defaultPriceDisplay: String,
-    val billingPeriodLabel: String,
-    val savingsBadge: String,
-    val durationMs: Long,
-    val features: List<String>
-) {
-    MONTHLY_BLUE(
-        planId = "monthly_blue",
-        productId = "kindred_verified_monthly",
-        tier = "BLUE_MONTHLY",
-        title = "Monthly Blue",
-        defaultPriceDisplay = "$9.99 / mo",
-        billingPeriodLabel = "Billed monthly",
-        savingsBadge = "Flexible",
-        durationMs = 31L * 24L * 60L * 60L * 1000L,
-        features = listOf(
-            "Verified Blue Tick across your profile, posts, reels & DMs",
-            "Verified phone + live selfie authenticity seal",
-            "Priority creator discovery placement"
-        )
-    ),
-    QUARTERLY_BLUE(
-        planId = "quarterly_blue",
-        productId = "kindred_verified_quarterly",
-        tier = "BLUE_QUARTERLY",
-        title = "Quarterly Plus",
-        defaultPriceDisplay = "$24.99 / 3 mo",
-        billingPeriodLabel = "Billed every 3 months",
-        savingsBadge = "Save 17%",
-        durationMs = 93L * 24L * 60L * 60L * 1000L,
-        features = listOf(
-            "Everything in Monthly Blue for 3 months",
-            "Verified creator trust signal in Explore & messages",
-            "Proactive impersonation monitoring"
-        )
-    ),
-    ANNUAL_BLUE(
-        planId = "annual_blue",
-        productId = "kindred_verified_annual",
-        tier = "BLUE_ANNUAL",
-        title = "Annual Creator",
-        defaultPriceDisplay = "$79.99 / yr",
-        billingPeriodLabel = "Billed yearly",
-        savingsBadge = "Best Value • Save 33%",
-        durationMs = 366L * 24L * 60L * 60L * 1000L,
-        features = listOf(
-            "Full year of Blue Tick creator verification",
-            "Highest impersonation protection & support priority",
-            "Lowest monthly rate across Kindred"
-        )
-    ),
-    STARTER_EUR199(
-        planId = "starter_eur199",
-        productId = "kindred_verified_eur199",
-        tier = "BLUE_STARTER",
-        title = "Blue Tick Creator",
-        defaultPriceDisplay = "€1.99",
-        billingPeriodLabel = "Billed monthly",
-        savingsBadge = "€1.99",
-        durationMs = 31L * 24L * 60L * 60L * 1000L,
-        features = listOf(
-            "Verified Blue Tick across profile, posts, reels & DMs",
-            "Verified phone + live selfie authenticity seal",
-            "Priority creator discovery placement"
-        )
-    );
+enum class VerificationBadgeTier(val tier: String, val title: String) {
+    BLUE_MONTHLY("BLUE_MONTHLY", "Verified"),
+    BLUE_QUARTERLY("BLUE_QUARTERLY", "Verified"),
+    BLUE_ANNUAL("BLUE_ANNUAL", "Verified"),
+    BLUE_STARTER("BLUE_STARTER", "Verified");
 
     companion object {
-        fun fromPlanId(planId: String?): BlueTickPlan =
-            entries.firstOrNull { it.planId.equals(planId?.trim(), ignoreCase = true) } ?: MONTHLY_BLUE
-
-        fun fromProductId(productId: String?): BlueTickPlan? =
-            entries.firstOrNull { it.productId.equals(productId?.trim(), ignoreCase = true) }
-
-        fun fromTier(tier: String?): BlueTickPlan =
-            entries.firstOrNull { it.tier.equals(tier?.trim(), ignoreCase = true) } ?: MONTHLY_BLUE
+        fun fromTier(value: String?): VerificationBadgeTier =
+            entries.firstOrNull { it.tier.equals(value?.trim(), ignoreCase = true) } ?: BLUE_MONTHLY
     }
 }
 
