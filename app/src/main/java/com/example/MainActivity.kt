@@ -2011,6 +2011,10 @@ private fun MainKindredApp(
                                         onSendGift = { recipientUid, amount, message, onComplete ->
                                             viewModel.sendGiftCoins(recipientUid, amount, message, onComplete)
                                         },
+                                        onRefreshGiftWallet = { viewModel.refreshGiftWallet() },
+                                        onRequestGiftWithdrawal = { amount ->
+                                            viewModel.requestGiftWithdrawal(amount) { _, _ -> }
+                                        },
                                         onMessageClick = { profileToMsg ->
                                             viewModel.startDirectConversation(profileToMsg) {
                                                 navigateToTab(ROUTE_MATCHES)
