@@ -230,6 +230,20 @@ class KindredMediaApiClient(
         )
     }
 
+    suspend fun setD1PostSave(
+        postId: String,
+        saved: Boolean,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (postId.isBlank()) return Result.failure(IllegalArgumentException("Post ID is empty."))
+        return d1Request(
+            "/v1/posts/${URLEncoder.encode(postId, "UTF-8")}/save",
+            "PUT",
+            JSONObject().put("saved", saved),
+            timeoutMs
+        )
+    }
+
     suspend fun addD1PostComment(
         postId: String,
         text: String,
@@ -240,6 +254,35 @@ class KindredMediaApiClient(
             "/v1/posts/${URLEncoder.encode(postId, "UTF-8")}/comments",
             "POST",
             JSONObject().put("text", text),
+            timeoutMs
+        )
+    }
+
+    suspend fun setD1CommentLike(
+        postId: String,
+        commentId: String,
+        liked: Boolean,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (postId.isBlank() || commentId.isBlank()) return Result.failure(IllegalArgumentException("Post and comment IDs are required."))
+        return d1Request(
+            "/v1/posts/${URLEncoder.encode(postId, "UTF-8")}/comments/${URLEncoder.encode(commentId, "UTF-8")}/like",
+            "PUT",
+            JSONObject().put("liked", liked),
+            timeoutMs
+        )
+    }
+
+    suspend fun deleteD1Comment(
+        postId: String,
+        commentId: String,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (postId.isBlank() || commentId.isBlank()) return Result.failure(IllegalArgumentException("Post and comment IDs are required."))
+        return d1Request(
+            "/v1/posts/${URLEncoder.encode(postId, "UTF-8")}/comments/${URLEncoder.encode(commentId, "UTF-8")}",
+            "DELETE",
+            null,
             timeoutMs
         )
     }
