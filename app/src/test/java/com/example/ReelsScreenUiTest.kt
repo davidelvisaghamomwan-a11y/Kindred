@@ -174,8 +174,9 @@ class ReelsScreenUiTest {
 
         // Toggle Mute / Unmute
         composeTestRule.onNodeWithTag("reel_mute_btn_reel_a").performClick()
+        // The feedback pill is intentionally transient; do not wait for all
+        // idling work because that advances its 1.1s dismissal delay.
         composeTestRule.mainClock.advanceTimeBy(200L)
-        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("reels_mute_status_pill").assertIsDisplayed()
 
         // Swipe vertically to next Reel
