@@ -522,41 +522,25 @@ service cloud.firestore {
       match /verifications/{verificationId} {
         allow get, list: if isOwner(userId) || isAdmin();
 
+        // Verification is free. Users may submit phone/selfie evidence, but only admins
+        // can approve or revoke the verified status.
         allow create, update: if isOwner(userId) &&
                                  isValidId(userId) &&
                                  verificationId == 'current' &&
                                  incoming().userId == request.auth.uid &&
                                  incoming().phoneVerified is bool &&
                                  incoming().selfieCaptured is bool &&
-                                  // Non-admins may never grant themselves the moderator tier; admins retain
-                                 // the existing free moderator-verification flow.
-                                 (incoming().paymentStatus in ['NONE', 'ACTIVE', 'EXPIRED'] ||
-                                  (isAdmin() && incoming().paymentStatus == 'MODERATOR_VERIFIED')) &&
                                  (incoming().verificationStatus in ['UNVERIFIED', 'IN_PROGRESS'] ||
                                   (isAdmin() && incoming().verificationStatus == 'VERIFIED')) &&
                                  (!('phoneNumberMasked' in incoming()) || (incoming().phoneNumberMasked is string && incoming().phoneNumberMasked.size() <= 32)) &&
                                  (!('selfieDataUrl' in incoming()) || (incoming().selfieDataUrl is string && incoming().selfieDataUrl.size() <= 500000)) &&
                                  (!('selfieStoragePath' in incoming()) || isValidStoragePath(incoming().selfieStoragePath)) &&
-                                 (!('planId' in incoming()) || incoming().planId in ['', 'monthly_blue', 'quarterly_blue', 'annual_blue', 'starter_eur199']) &&
-                                 (!('planTitle' in incoming()) || (incoming().planTitle is string && incoming().planTitle.size() <= 60)) &&
-                                 (!('planPriceDisplay' in incoming()) || (incoming().planPriceDisplay is string && incoming().planPriceDisplay.size() <= 40)) &&
-                                 (!('billingProductId' in incoming()) || (incoming().billingProductId is string && incoming().billingProductId.size() <= 80)) &&
-                                 (!('billingPurchaseToken' in incoming()) || (incoming().billingPurchaseToken is string && incoming().billingPurchaseToken.size() <= 512)) &&
-                                 (incoming().paymentStatus != 'ACTIVE' ||
-                                  ('billingPurchaseToken' in incoming() &&
-                                   incoming().billingPurchaseToken is string &&
-                                   incoming().billingPurchaseToken.size() >= 10)) &&
-                                 (!('billingOrderId' in incoming()) || (incoming().billingOrderId is string && incoming().billingOrderId.size() <= 128)) &&
-                                 (!('paidUntilMs' in incoming()) || (incoming().paidUntilMs is int && incoming().paidUntilMs >= 0)) &&
                                  (!('phoneVerifiedAt' in incoming()) || isValidTimestamp(incoming().phoneVerifiedAt)) &&
                                  (!('selfieCapturedAt' in incoming()) || isValidTimestamp(incoming().selfieCapturedAt)) &&
                                  (incoming().verificationStatus != 'VERIFIED' ||
-                                  (incoming().phoneVerified == true &&
-                                   incoming().selfieCaptured == true &&
-                                   (incoming().paymentStatus == 'ACTIVE' ||
-                                    (isAdmin() && incoming().paymentStatus == 'MODERATOR_VERIFIED')))) &&
-                                 incoming().keys().hasAll(['userId', 'phoneVerified', 'selfieCaptured', 'paymentStatus', 'verificationStatus', 'updatedAt']) &&
-                                 incoming().keys().hasOnly(['userId', 'phoneNumberMasked', 'phoneVerified', 'phoneVerifiedAt', 'selfieDataUrl', 'selfieStoragePath', 'selfieCaptured', 'selfieCapturedAt', 'planId', 'planTitle', 'planPriceDisplay', 'billingProductId', 'billingPurchaseToken', 'billingOrderId', 'paymentStatus', 'verificationStatus', 'paidUntilMs', 'updatedAt']) &&
+                                  (incoming().phoneVerified == true && incoming().selfieCaptured == true)) &&
+                                 incoming().keys().hasAll(['userId', 'phoneVerified', 'selfieCaptured', 'verificationStatus', 'updatedAt']) &&
+                                 incoming().keys().hasOnly(['userId', 'phoneNumberMasked', 'phoneVerified', 'phoneVerifiedAt', 'selfieDataUrl', 'selfieStoragePath', 'selfieCaptured', 'selfieCapturedAt', 'verificationStatus', 'updatedAt']) &&
                                  isValidTimestamp(incoming().updatedAt);
 
         allow update: if isAdmin() &&
@@ -564,100 +548,16 @@ service cloud.firestore {
                          verificationId == 'current' &&
                          incoming().userId == existing().userId &&
                          incoming().verificationStatus in ['UNVERIFIED', 'IN_PROGRESS', 'VERIFIED', 'REVOKED'] &&
-                         incoming().paymentStatus in ['NONE', 'ACTIVE', 'EXPIRED', 'MODERATOR_VERIFIED'] &&
                          (
                            incoming().verificationStatus != 'VERIFIED' ||
                            !exists(/databases/$(database)/documents/publicProfiles/$(userId)) ||
                            !get(/databases/$(database)/documents/publicProfiles/$(userId)).data.get('isTestAccount', false)
                          ) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'paymentStatus', 'updatedAt']) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'updatedAt']) &&
                          isValidTimestamp(incoming().updatedAt);
 
-        allow delete: if isOwner(userId) && isValidId(userId) && verificationId == 'current';
+        allow delete: if isOwner(userId) && isValidId(userId);
       }
-    }
-
-    match /{path=**}/verifications/{verificationId} {
-      allow list: if isAdmin();
-    }
-
-    function isValidOwnerPublicProfileUpdate(userId) {
-      let changed = request.resource.data.diff(resource.data).affectedKeys();
-      return isOwner(userId) &&
-             isValidId(userId) &&
-             request.resource.data.userId == resource.data.userId &&
-             (!('createdAt' in resource.data) || !('createdAt' in request.resource.data) || request.resource.data.createdAt == resource.data.createdAt) &&
-             request.resource.data.get('suspended', false) == resource.data.get('suspended', false) &&
-             request.resource.data.get('isTestAccount', false) == resource.data.get('isTestAccount', false) &&
-             request.resource.data.get('testCommunityId', '') == resource.data.get('testCommunityId', '') &&
-             (!resource.data.get('isTestAccount', false) || (!request.resource.data.get('isVerified', false) && request.resource.data.get('verifiedTier', '') == '')) &&
-             isValidTimestamp(request.resource.data.updatedAt) &&
-             (!changed.hasAny(['pinnedPostIds']) ||
-               (request.resource.data.get('pinnedPostIds', []) is list &&
-                request.resource.data.get('pinnedPostIds', []).size() <= 3)) &&
-             changed.hasOnly(['displayName', 'age', 'dateOfBirth', 'gender', 'bio', 'cityLabel', 'country', 'coarseLatitude', 'coarseLongitude', 'geohash', 'geohash3', 'geohash4', 'interests', 'photoDataUrl', 'photoStoragePath', 'profilePhotos', 'photoStoragePaths', 'avatarSeed', 'discoverable', 'profileCompleted', 'hideOnlineStatus', 'photosVisibility', 'videosVisibility', 'infoVisibility', 'username', 'usernameChangeMonth', 'usernameChangesInMonth', 'pronouns', 'profileLink', 'pageInfo', 'category', 'isVerified', 'verifiedTier', 'isTestAccount', 'testCommunityId', 'pinnedPostIds', 'createdAt', 'updatedAt']) &&
-             (
-               !changed.hasAny(['isVerified', 'verifiedTier']) ||
-               (
-                 !resource.data.get('isTestAccount', false) &&
-                 isAdmin() &&
-                 (
-                   !request.resource.data.get('isVerified', false) ||
-                   (
-                     existsAfter(/databases/$(database)/documents/users/$(userId)/verifications/current) &&
-                     getAfter(/databases/$(database)/documents/users/$(userId)/verifications/current).data.phoneVerified == true &&
-                     getAfter(/databases/$(database)/documents/users/$(userId)/verifications/current).data.selfieCaptured == true &&
-                     getAfter(/databases/$(database)/documents/users/$(userId)/verifications/current).data.verificationStatus == 'VERIFIED' &&
-                     (getAfter(/databases/$(database)/documents/users/$(userId)/verifications/current).data.paymentStatus == 'ACTIVE' ||
-                      getAfter(/databases/$(database)/documents/users/$(userId)/verifications/current).data.paymentStatus == 'MODERATOR_VERIFIED')
-                   )
-                 )
-               ) ||
-               (
-                 !request.resource.data.get('isVerified', false) &&
-                 request.resource.data.get('verifiedTier', '') == ''
-               )
-             ) &&
-             isValidPublicProfileUsernameUpdate(request.resource.data, resource.data, request.auth.uid, changed) &&
-             isValidPublicProfileUpdateContent(request.resource.data, changed);
-    }
-
-    // 3. Public Discovery Profiles (Coarse coordinates, GeoHash index, up to 12 photos)
-    match /publicProfiles/{userId} {
-      allow get: if isSignedIn() && isValidId(userId);
-      allow list: if isSignedIn() && (existing().discoverable == true || isAdmin());
-
-      allow create: if isOwner(userId) &&
-                       isValidId(userId) &&
-                       incoming().userId == request.auth.uid &&
-                       incoming().keys().hasAll(['userId', 'displayName', 'age', 'gender', 'bio', 'cityLabel', 'coarseLatitude', 'coarseLongitude', 'interests', 'avatarSeed', 'discoverable', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'age', 'dateOfBirth', 'gender', 'bio', 'cityLabel', 'country', 'coarseLatitude', 'coarseLongitude', 'geohash', 'geohash3', 'geohash4', 'interests', 'photoDataUrl', 'photoStoragePath', 'profilePhotos', 'photoStoragePaths', 'avatarSeed', 'discoverable', 'profileCompleted', 'suspended', 'hideOnlineStatus', 'photosVisibility', 'videosVisibility', 'infoVisibility', 'username', 'usernameChangeMonth', 'usernameChangesInMonth', 'pronouns', 'profileLink', 'pageInfo', 'category', 'isVerified', 'verifiedTier', 'isTestAccount', 'testCommunityId', 'createdAt', 'updatedAt']) &&
-                       isValidPublicProfile(incoming()) &&
-                       !incoming().get('isVerified', false) &&
-                       !incoming().get('isTestAccount', false) &&
-                       incoming().get('testCommunityId', '') == '' &&
-                       (
-                         incoming().get('username', '') == '' ||
-                         (
-                           existsAfter(/databases/$(database)/documents/usernames/$(incoming().username)) &&
-                           getAfter(/databases/$(database)/documents/usernames/$(incoming().username)).data.userId == request.auth.uid
-                         )
-                       ) &&
-                       !incoming().get('suspended', false) &&
-                       isValidTimestamp(incoming().createdAt) &&
-                       isValidTimestamp(incoming().updatedAt);
-
-      allow update: if isValidOwnerPublicProfileUpdate(userId) ||
-                       (
-                         !isOwner(userId) &&
-                         isAdmin() &&
-                         isValidId(userId) &&
-                         (!resource.data.get('isTestAccount', false) || (!request.resource.data.get('isVerified', false) && request.resource.data.get('verifiedTier', '') == '')) &&
-                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['suspended', 'discoverable', 'isVerified', 'verifiedTier', 'updatedAt']) &&
-                         isValidTimestamp(request.resource.data.updatedAt)
-                       );
-
-      allow delete: if isOwner(userId) && isValidId(userId);
 
       // 3b. Profile Showcase Videos (/publicProfiles/{userId}/videos/{videoId})
       match /videos/{videoId} {
