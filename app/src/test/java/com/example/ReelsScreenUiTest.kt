@@ -153,18 +153,21 @@ class ReelsScreenUiTest {
 
         // Toggle Follow -> updates to Following
         composeTestRule.onNodeWithTag("reel_follow_btn_reel_a").performClick()
+        composeTestRule.mainClock.advanceTimeBy(500L)
         composeTestRule.waitForIdle()
         assertTrue(creator1.userId in followingState.value)
         composeTestRule.onNodeWithText("Following").assertIsDisplayed()
 
         // Toggle Like -> updates likedByUids
         composeTestRule.onNodeWithTag("reel_like_btn_reel_a").performClick()
+        composeTestRule.mainClock.advanceTimeBy(500L)
         composeTestRule.waitForIdle()
         assertTrue("me_1" in reelsState.value.first().likedByUids)
 
         // Toggle Save -> updates savedByUids and label becomes Saved
         composeTestRule.onAllNodesWithText("Save")[0].assertIsDisplayed()
         composeTestRule.onNodeWithTag("reel_save_btn_reel_a").performClick()
+        composeTestRule.mainClock.advanceTimeBy(500L)
         composeTestRule.waitForIdle()
         assertTrue("me_1" in reelsState.value.first().savedByUids)
         composeTestRule.onNodeWithText("Saved").assertIsDisplayed()
