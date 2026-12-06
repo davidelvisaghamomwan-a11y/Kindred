@@ -137,7 +137,7 @@ export async function handleFirestoreMigrationRequest(
       env.DB.prepare("UPDATE firestore_migration_queue SET status=?,next_page_token=?,documents_seen=documents_seen+? WHERE collection_path=?")
         .bind(pageDone ? "DONE" : "RUNNING", page.nextPageToken ?? null, page.documents.length, queue.collection_path),
       env.DB.prepare("UPDATE firestore_migration_state SET documents_archived=(SELECT COUNT(*) FROM firestore_document_archive),collections_scanned=collections_scanned+?,updated_at=?,last_error=NULL WHERE migration_key=?")
-        .bind(page.documents.length, pageDone ? 1 : 0, now, MIGRATION_KEY)
+        .bind(pageDone ? 1 : 0, now, MIGRATION_KEY)
     );
     await env.DB.batch(statements);
 
