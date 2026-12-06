@@ -315,3 +315,24 @@ Therefore the completed archive is not a completed application migration. No pro
 ### Archive checkpoint code correction
 
 The archive continuation code now binds all four SQL parameters and increments `documents_archived` by the actual number of documents in the fetched page, while incrementing `collections_scanned` only when that collection page is complete. This correction does not itself import archived documents into live application tables.
+
+
+## Raw archive content inspection — 2026-12-06 (follow-up)
+
+A read-only query of the completed archive grouped records by exact collection path. This confirms the archive includes substantially more than the root-level social collections:
+
+- Root records include 8 users, 8 public profiles, 13 feed posts, 6 video posts, 7 matches, 14 follows, 6 friend requests, 9 presence records, 4 username claims, and 17 swipes.
+- Nested post comments are present under multiple `feedPosts/{postId}/comments` paths; likes are also present as nested records.
+- Match subcollections include messages, typing state and calls. Two call audio-chunk collections contain 216 and 74 chunk documents; a message media-chunk collection contains 8 documents.
+- Video media chunks include 2, 4, 16 and 35 documents across four video posts. These chunks must be reassembled in sequence; importing only parent video metadata would lose the media.
+- Other archived collections include 270 test-activity log records, test-community/deletion records, reports, per-user FCM tokens, moderation notices, dismissed activity, liked-post references and verification records.
+
+### Data-handling findings
+
+- Archived `users` records contain private account fields such as email and exact coordinates. These belong only in private storage/tables and must never be copied into `public_profiles.payload` or public API responses.
+- Archived `publicProfiles` and post/video documents contain legacy inline `data:*;base64` fields as well as storage paths and Cloudinary URLs. Import must first classify each field and transfer inline bytes to the correct R2 bucket; do not blindly copy archive JSON into D1 payloads.
+- The current archive contains only 8 user documents while social references include additional UIDs (including test-community identities). The importer must report unresolved references and distinguish intentionally synthetic/test identities from missing production users; it must not fabricate user rows or silently drop relationships.
+- Chunk documents must be ordered by their sequence metadata, concatenated only after validating expected counts and byte sizes, and checked with a content hash before the parent record's storage path is updated.
+- The read-only inspection did not write to D1, R2 or Firebase. No source records or media objects were changed.
+
+These observations are now the required source-of-truth inputs for the normalized importer and media migration. The existing archive completion flag means only that source documents were copied into the archive table; it does not mean these transformations have happened.
