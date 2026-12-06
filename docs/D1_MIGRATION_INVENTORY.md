@@ -1,6 +1,6 @@
 # Kindred Firestore → Cloudflare D1 migration inventory
 
-Status: discovery only. This document records Firestore collection paths found in the Android Kotlin source and Worker source as inspected on the `migration/d1-social-data` branch. It does not change runtime behavior or move data.
+Status: staged implementation in progress. This document records the source inventory, initial D1 schema, authenticated profile API, and remaining cutover work on `migration/d1-social-data`. The branch is not deployed to production and no Firestore data has been moved or deleted.
 
 ## Existing architecture confirmed
 
@@ -9,8 +9,8 @@ Status: discovery only. This document records Firestore collection paths found i
 - Photos, videos, audio and other media are already handled through the Worker and Cloudflare R2.
 - The Android app still has extensive direct Firestore access in `KindredRepository`, `SocialAndMediaRepository`, matching services and the background service.
 - `FeedAndDiscoveryDataSource` currently defaults to Firestore; its Cloudflare feed flag is false by default.
-- The Worker currently exposes media/admin/test-community functionality and retains Firestore admin/backend code.
-- The Worker TypeScript `Env` interface and `wrangler.toml` do not yet declare the D1 `DB` binding. The Dashboard binding alone does not create D1-backed application routes.
+- The Worker exposes media/admin/test-community functionality and retains Firestore admin/backend code for existing features.
+- The Worker TypeScript `Env` interface and `wrangler.toml` now declare the optional D1 `DB` binding; authenticated profile routes are implemented, while the other social features still use their existing paths.
 
 ## Firestore collection inventory
 
@@ -76,7 +76,7 @@ Use relational tables for high-value query relationships and authorization check
 - `matches`, `messages`, `typing_status`, `calls`, `call_audio_chunks`, `call_video_frames`
 - `geo_profiles`, `reports`, `moderation_notices`, `admin_activity_log`, `notifications`, `fcm_tokens`, `verifications`
 
-This is a target model proposal, not a finalized schema. Before generating executable migrations, field names, types, nullability, timestamp representation, array semantics, and nested document paths must be mapped from the serialization/model code and real Firestore data.
+The initial executable schema is in `worker/migrations/0001_social_schema.sql`. It is still a compatibility-first starting point: payload fields and timestamp representation must be validated against actual Firestore documents before export/import, and relation tables must be populated consistently.
 
 ## Security invariants for the migration
 
@@ -91,8 +91,8 @@ This is a target model proposal, not a finalized schema. Before generating execu
 ## Migration sequence
 
 1. Complete field/path inventory from all model serializers and repository methods.
-2. Design versioned D1 SQL migrations and indexes.
-3. Add D1 to Worker types/config and implement authenticated API routes with authorization tests.
+2. Refine versioned D1 SQL migrations and indexes against the complete serialization and collection-path inventory.
+3. Extend authenticated Worker APIs feature-by-feature, with authorization and parity tests; only the profile endpoints exist today.
 4. Add an export/import tool that preserves document IDs, nested paths and timestamps; make it resumable and idempotent.
 5. Update Android repositories to call the Worker, retaining Firebase Auth only for identity/token issuance.
 6. Migrate one feature group at a time; verify parity, privacy rules, pagination, realtime replacements and background notifications.
@@ -102,7 +102,7 @@ This is a target model proposal, not a finalized schema. Before generating execu
 
 - No Firestore data has been copied or deleted.
 - No Android Firestore calls have been redirected yet.
-- No D1 SQL schema has been applied.
+- No D1 SQL schema has been applied to the live `kindred-social-db` database.
 - No Worker deployment has been triggered by this discovery document.
 - Do not merge this branch or remove Firestore until the implementation and migration have passed tests.
 
