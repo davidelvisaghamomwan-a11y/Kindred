@@ -215,7 +215,7 @@ class StoryViewerAndExpiryTest {
 
         composeTestRule.onNodeWithTag("story_owner_view_count_header", useUnmergedTree = true).assertIsDisplayed()
         composeTestRule.onNodeWithTag("story_viewer_list_trigger").assertIsDisplayed()
-        composeTestRule.onNodeWithText("2 viewers").assertIsDisplayed()
+        composeTestRule.onNodeWithText("2 views").assertIsDisplayed()
 
         assertEquals(
             0,
