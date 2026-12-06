@@ -2672,7 +2672,6 @@ private fun MainKindredApp(
     }
 
     availableAppUpdate?.let { release ->
-        val updateUrl = release.apkDownloadUrl ?: release.releasePageUrl
         androidx.compose.material3.AlertDialog(
             onDismissRequest = {
                 AppUpdateChecker.dismissTag(context, release.tagName)
@@ -2700,8 +2699,26 @@ private fun MainKindredApp(
                 androidx.compose.material3.Button(
                     onClick = {
                         KindredNotificationHelper.cancelAppUpdateNotification(context)
-                        AppUpdateChecker.openExternalUpdateUrl(context, updateUrl)
-                        availableAppUpdate = null
+                        release.apkDownloadUrl?.let { downloadUrl ->
+                            AppUpdateChecker.downloadUpdate(context, downloadUrl, release.title)
+                        }
+                        val downloadId = release.apkDownloadUrl?.let { downloadUrl ->
+                            AppUpdateChecker.downloadUpdate(context, downloadUrl, release.title)
+                        }
+                        if (downloadId != null) {
+                            android.widget.Toast.makeText(
+                                context,
+                                "Kindred update is downloading. Open the download notification to install it.",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                            availableAppUpdate = null
+                        } else {
+                            android.widget.Toast.makeText(
+                                context,
+                                "The update APK could not be downloaded. Please try again later.",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
                     },
                     modifier = Modifier.testTag("download_update_button")
                 ) {
