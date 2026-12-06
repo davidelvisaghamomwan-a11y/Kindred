@@ -153,6 +153,8 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
     }
     payload.userId = user.uid;
     payload.authorId = user.uid;
+    payload.isTestAccount = author.isTestAccount === true;
+    payload.testCommunityId = typeof author.testCommunityId === "string" ? author.testCommunityId : "";
     const id = crypto.randomUUID();
     const now = iso(deps.nowMs);
     const visibility = author.photosVisibility !== "EVERYONE" && author.videosVisibility !== "EVERYONE" && author.infoVisibility !== "EVERYONE" ? "FOLLOWERS_ONLY" : "PUBLIC";
