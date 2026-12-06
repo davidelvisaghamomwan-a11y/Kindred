@@ -75,8 +75,9 @@ Use relational tables for high-value query relationships and authorization check
 - `posts` (or separate feed/video tables), `comments`, `stories`, `story_views`, `highlights`
 - `matches`, `messages`, `typing_status`, `calls`, `call_audio_chunks`, `call_video_frames`
 - `geo_profiles`, `reports`, `moderation_notices`, `admin_activity_log`, `notifications`, `fcm_tokens`, `verifications`
+- `wallet_accounts`, `gift_transfers`, `wallet_transactions`, `gift_withdrawals` (Coins & Gifts migration 0002)
 
-The initial executable schema is in `worker/migrations/0001_social_schema.sql`. It is still a compatibility-first starting point: payload fields and timestamp representation must be validated against actual Firestore documents before export/import, and relation tables must be populated consistently.
+The initial executable schema is in `worker/migrations/0001_social_schema.sql`; Coins & Gifts wallet tables are added by `worker/migrations/0002_gifts_wallet.sql`. It is still a compatibility-first starting point: payload fields and timestamp representation must be validated against actual Firestore documents before export/import, and relation tables must be populated consistently.
 
 ## Security invariants for the migration
 
@@ -115,7 +116,7 @@ These fields are defined by the current Kotlin data models. They are the compati
 
 - `PrivateUser`: `userId`, `email`, `interestedIn`, `minAgePref`, `maxAgePref`, `maxDistanceKm`, `hideOnlineStatus`, `exactLatitude`, `exactLongitude`, `createdAt`, `updatedAt`, `isTestAccount`, `testCommunityId`.
 - `PublicProfile`: `userId`, `displayName`, `age`, `dateOfBirth`, `gender`, `bio`, `cityLabel`, `country`, `coarseLatitude`, `coarseLongitude`, `geohash`, `geohash3`, `geohash4`, `interests`, `photoDataUrl`, `photoStoragePath`, `profilePhotos`, `photoStoragePaths`, `avatarSeed`, `discoverable`, `profileCompleted`, `suspended`, `hideOnlineStatus`, `photosVisibility`, `videosVisibility`, `infoVisibility`, `username`, `usernameChangeMonth`, `usernameChangesInMonth`, `pronouns`, `profileLink`, `pageInfo`, `category`, `isVerified`, `verifiedTier`, `isTestAccount`, `testCommunityId`, `pinnedPostIds`, `createdAt`, `updatedAt`.
-- `ProfileVerificationRecord`: `userId`, `phoneNumberMasked`, `phoneVerified`, `phoneVerifiedAt`, `selfieDataUrl`, `selfieStoragePath`, `selfieCaptured`, `selfieCapturedAt`, `planId`, `planTitle`, `planPriceDisplay`, `billingProductId`, `billingPurchaseToken`, `billingOrderId`, `paymentStatus`, `verificationStatus`, `paidUntilMs`, `updatedAt`.
+- `ProfileVerificationRecord`: `userId`, `phoneNumberMasked`, `phoneVerified`, `phoneVerifiedAt`, `selfieDataUrl`, `selfieStoragePath`, `selfieCaptured`, `selfieCapturedAt`, `verificationStatus`, `updatedAt`. Verification is free; subscription and payment fields have been retired.
 
 ### Social graph and matching
 
