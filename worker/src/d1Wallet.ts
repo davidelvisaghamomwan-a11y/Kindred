@@ -117,34 +117,11 @@ export async function handleD1WalletRequest(request: Request, env: Env, deps: Wa
   }
 
   if (path === "/v1/wallet/withdrawals" && method === "POST") {
-    const body = await request.json().catch(() => null) as Record<string, unknown> | null;
-    if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "INVALID_BODY", "A withdrawal request is required.");
-    const amount = Number(body.amountCoins), requestId = body.requestId;
-    if (!Number.isSafeInteger(amount) || amount < 1 || amount > 1000000) throw new HttpError(400, "INVALID_AMOUNT", "Enter a valid gift balance amount.");
-    if (!validRequestId(requestId)) throw new HttpError(400, "INVALID_REQUEST_ID", "A valid unique withdrawal request ID is required.");
-    if (!user.emailVerified) throw new HttpError(403, "EMAIL_VERIFICATION_REQUIRED", "Verify your email before requesting a withdrawal.");
-    const accountProfile = await profile(db, user.uid);
-    if (accountProfile.isVerified !== true) throw new HttpError(403, "IDENTITY_VERIFICATION_REQUIRED", "Complete Kindred identity verification before requesting a withdrawal.");
-    await ensureWallet(db, user, now);
-    const existing = await db.prepare("SELECT user_uid,amount_coins,status FROM gift_withdrawals WHERE id=?")
-      .bind(requestId).first<{user_uid:string;amount_coins:number;status:string}>();
-    if (existing) {
-      if (existing.user_uid !== user.uid || existing.amount_coins !== amount) {
-        throw new HttpError(409, "DUPLICATE_WITHDRAWAL", "This withdrawal request ID has already been used.");
-      }
-      return json({ ok: true, withdrawalId: requestId, status: existing.status, amountCoins: amount, alreadyProcessed: true });
-    }
-    await db.batch([
-      db.prepare("UPDATE wallet_accounts SET gift_balance=gift_balance-?,pending_withdrawal_balance=pending_withdrawal_balance+?,updated_at=? WHERE uid=? AND gift_balance>=?")
-        .bind(amount, amount, now, user.uid, amount),
-      db.prepare("INSERT INTO gift_withdrawals(id,user_uid,amount_coins,status,created_at,updated_at) SELECT ?,?,?,'PENDING_REVIEW',?,? WHERE changes()=1")
-        .bind(requestId, user.uid, amount, now, now),
-      db.prepare("INSERT INTO wallet_transactions(id,owner_uid,entry_type,coin_delta,gift_delta,counterparty_uid,message,created_at,reference_id) SELECT ?,?,'WITHDRAWAL_REQUESTED',0,?,NULL,NULL,?,? WHERE EXISTS(SELECT 1 FROM gift_withdrawals WHERE id=?)")
-        .bind(requestId + "_W", user.uid, -amount, now, requestId, requestId),
-    ]);
-    const withdrawal = await db.prepare("SELECT id,status FROM gift_withdrawals WHERE id=?").bind(requestId).first<{id:string;status:string}>();
-    if (!withdrawal) throw new HttpError(409, "INSUFFICIENT_GIFT_BALANCE", "Your available gift balance is not enough for this withdrawal.");
-    return json({ ok: true, withdrawalId: requestId, status: withdrawal.status, amountCoins: amount });
+    throw new HttpError(
+      503,
+      "WITHDRAWALS_DISABLED",
+      "Gift withdrawals will open after Kindred completes payout-provider setup and the moderator review queue."
+    );
   }
 
   if (path === "/v1/wallet/purchases" && method === "POST") {
