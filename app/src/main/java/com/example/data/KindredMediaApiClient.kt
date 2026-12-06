@@ -243,7 +243,7 @@ class KindredMediaApiClient(
         timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
     ): Result<JSONObject> {
         if (storyId.isBlank()) return Result.failure(IllegalArgumentException("Story ID is empty."))
-        return d1Request("/v1/stories/${URLEncoder.encode(storyId, "UTF-8")}/view", "POST", null, timeoutMs)
+        return d1Request("/v1/stories/${URLEncoder.encode(storyId, "UTF-8")}/view", "POST", JSONObject(), timeoutMs)
     }
 
     suspend fun setD1StoryLike(
