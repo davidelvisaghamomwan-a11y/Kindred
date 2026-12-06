@@ -87,8 +87,15 @@ export async function handleD1WalletRequest(request: Request, env: Env, deps: Wa
     await ensureWallet(db, user, now);
     await db.prepare("INSERT INTO wallet_accounts(uid,created_at,updated_at) VALUES(?,?,?) ON CONFLICT(uid) DO NOTHING")
       .bind(recipientUid, now, now).run();
-    const existing = await db.prepare("SELECT id FROM gift_transfers WHERE id=?").bind(giftId).first();
-    if (existing) throw new HttpError(409, "DUPLICATE_GIFT", "This gift has already been processed.");
+    const existing = await db.prepare("SELECT sender_uid,recipient_uid,amount_coins FROM gift_transfers WHERE id=?")
+      .bind(giftId).first<{sender_uid:string;recipient_uid:string;amount_coins:number}>();
+    if (existing) {
+      if (existing.sender_uid !== user.uid || existing.recipient_uid !== recipientUid || existing.amount_coins !== amount) {
+        throw new HttpError(409, "DUPLICATE_GIFT", "This gift request ID has already been used.");
+      }
+      const account = await db.prepare("SELECT coin_balance FROM wallet_accounts WHERE uid=?").bind(user.uid).first<{coin_balance:number}>();
+      return json({ ok: true, giftId, amountCoins: amount, coinBalance: account?.coin_balance ?? 0, alreadyProcessed: true });
+    }
     const senderLedgerId = giftId + "_S";
     const recipientLedgerId = giftId + "_R";
     await db.batch([
@@ -119,8 +126,14 @@ export async function handleD1WalletRequest(request: Request, env: Env, deps: Wa
     const accountProfile = await profile(db, user.uid);
     if (accountProfile.isVerified !== true) throw new HttpError(403, "IDENTITY_VERIFICATION_REQUIRED", "Complete Kindred identity verification before requesting a withdrawal.");
     await ensureWallet(db, user, now);
-    const existing = await db.prepare("SELECT id FROM gift_withdrawals WHERE id=?").bind(requestId).first();
-    if (existing) throw new HttpError(409, "DUPLICATE_WITHDRAWAL", "This withdrawal request has already been submitted.");
+    const existing = await db.prepare("SELECT user_uid,amount_coins,status FROM gift_withdrawals WHERE id=?")
+      .bind(requestId).first<{user_uid:string;amount_coins:number;status:string}>();
+    if (existing) {
+      if (existing.user_uid !== user.uid || existing.amount_coins !== amount) {
+        throw new HttpError(409, "DUPLICATE_WITHDRAWAL", "This withdrawal request ID has already been used.");
+      }
+      return json({ ok: true, withdrawalId: requestId, status: existing.status, amountCoins: amount, alreadyProcessed: true });
+    }
     await db.batch([
       db.prepare("UPDATE wallet_accounts SET gift_balance=gift_balance-?,pending_withdrawal_balance=pending_withdrawal_balance+?,updated_at=? WHERE uid=? AND gift_balance>=?")
         .bind(amount, amount, now, user.uid, amount),
