@@ -170,22 +170,30 @@ export async function runScheduledFirestoreMigrationBatch(
   backend: HttpFirebaseAdminBackend
 ): Promise<unknown> {
   const internalUrl = "https://kindred-internal.invalid/admin/firestore-migration";
-  const statusResponse = await handleFirestoreMigrationRequest(
-    new Request(`${internalUrl}/status`, { method: "GET" }), env, backend
-  );
-  const status = await statusResponse.json() as { migration?: MigrationState | null };
-  if (!status.migration || status.migration.status === "STARTING" || status.migration.status === "ERROR") {
-    const startResponse = await handleFirestoreMigrationRequest(
-      new Request(`${internalUrl}/start`, { method: "POST" }), env, backend
+  try {
+    const statusResponse = await handleFirestoreMigrationRequest(
+      new Request(`${internalUrl}/status`, { method: "GET" }), env, backend
     );
-    if (!startResponse.ok) throw new HttpError(502, "FIRESTORE_MIGRATION_START_FAILED", "Scheduled Firestore archive could not initialize.");
+    const status = await statusResponse.json() as { migration?: MigrationState | null };
+    if (!status.migration || status.migration.status === "STARTING" || status.migration.status === "ERROR") {
+      const startResponse = await handleFirestoreMigrationRequest(
+        new Request(`${internalUrl}/start`, { method: "POST" }), env, backend
+      );
+      if (!startResponse.ok) throw new HttpError(502, "FIRESTORE_MIGRATION_START_FAILED", "Scheduled Firestore archive could not initialize.");
+    }
+    const continueResponse = await handleFirestoreMigrationRequest(
+      new Request(`${internalUrl}/continue`, { method: "POST" }), env, backend
+    );
+    if (!continueResponse.ok) {
+      const body = await continueResponse.text().catch(() => "");
+      throw new HttpError(502, "FIRESTORE_MIGRATION_BATCH_FAILED", body.slice(0, 300));
+    }
+    return await continueResponse.json();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Scheduled Firestore archive failed.";
+    await env.DB?.prepare(
+      "UPDATE firestore_migration_state SET status='ERROR',last_error=?,updated_at=? WHERE migration_key=?"
+    ).bind(message.slice(0, 1000), new Date().toISOString(), MIGRATION_KEY).run().catch(() => undefined);
+    throw error;
   }
-  const continueResponse = await handleFirestoreMigrationRequest(
-    new Request(`${internalUrl}/continue`, { method: "POST" }), env, backend
-  );
-  if (!continueResponse.ok) {
-    const body = await continueResponse.text().catch(() => "");
-    throw new HttpError(502, "FIRESTORE_MIGRATION_BATCH_FAILED", body.slice(0, 300));
-  }
-  return continueResponse.json();
 }
