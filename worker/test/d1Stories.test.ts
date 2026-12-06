@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { d1StoryIsActive, isD1StoryStorageKey, purgeExpiredD1Stories } from "../src/d1Stories.ts";
+import { d1StoryIsActive, getD1HighlightedStoryMediaKeys, isD1StoryStorageKey, purgeExpiredD1Stories } from "../src/d1Stories.ts";
 import type { Env } from "../src/types.ts";
 
 test("D1 stories are active only before their server expiry timestamp", () => {
@@ -30,14 +30,20 @@ test("scheduled story cleanup deletes only owner-scoped R2 keys and expired D1 r
         bind(...values: unknown[]) {
           return {
             all: async () => ({
-              results: [{
-                id: "story-1",
-                author_uid: "u1",
-                payload: JSON.stringify({
-                  mediaStoragePath: "users/u1/stories/story.jpg",
-                  thumbnailStoragePath: "users/u2/stories/not-owned.jpg",
-                }),
-              }],
+              results: sql.includes("story_highlights")
+                ? [{
+                    payload: JSON.stringify({
+                      storyItems: [{ mediaStoragePath: "users/u1/stories/story.jpg" }],
+                    }),
+                  }]
+                : [{
+                    id: "story-1",
+                    author_uid: "u1",
+                    payload: JSON.stringify({
+                      mediaStoragePath: "users/u1/stories/story.jpg",
+                      thumbnailStoragePath: "users/u1/stories/thumb.jpg",
+                    }),
+                  }],
             }),
             run: async () => {
               if (sql.startsWith("DELETE FROM stories")) deletedRows.push(String(values[0]));
@@ -54,6 +60,31 @@ test("scheduled story cleanup deletes only owner-scoped R2 keys and expired D1 r
   } as unknown as Env;
   const count = await purgeExpiredD1Stories(env, 10_000);
   assert.equal(count, 1);
-  assert.deepEqual(deletedKeys, ["users/u1/stories/story.jpg"]);
+  assert.deepEqual(deletedKeys, ["users/u1/stories/thumb.jpg"]);
   assert.deepEqual(deletedRows, ["story-1"]);
+});
+
+test("highlight media references protect story R2 objects from expiry cleanup", async () => {
+  const db = {
+    prepare() {
+      return {
+        bind() {
+          return {
+            all: async () => ({
+              results: [{
+                payload: JSON.stringify({
+                  storyItems: [
+                    { mediaStoragePath: "users/u1/stories/saved.jpg", thumbnailStoragePath: "users/u1/stories/saved_thumb.jpg" },
+                  ],
+                }),
+              }],
+            }),
+          };
+        },
+      };
+    },
+  } as unknown as D1Database;
+  const keys = await getD1HighlightedStoryMediaKeys(db, "u1");
+  assert.equal(keys.has("users/u1/stories/saved.jpg"), true);
+  assert.equal(keys.has("users/u1/stories/saved_thumb.jpg"), true);
 });
