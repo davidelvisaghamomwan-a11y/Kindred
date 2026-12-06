@@ -23,11 +23,26 @@ export async function handleD1ProfileRequest(request: Request, env: Env, deps: A
   const body=await request.json().catch(()=>null) as Record<string,unknown>|null;
   if(!body||typeof body!=="object"||Array.isArray(body)) throw new HttpError(400,"INVALID_BODY","A profile object is required.");
   const profile:Record<string,unknown>={}; for(const key of FIELDS) if(body[key]!==undefined) profile[key]=body[key];
+  // D1 stores metadata only. Reject legacy inline image payloads rather than persisting
+  // base64 media in the relational database; callers must upload media to R2 first.
+  const inlineMediaKeys = new Set(["photodataurl","thumbnaildataurl","mediadataurl","dataurl","base64"]);
+  const containsInlineMedia = (value: unknown, key = ""): boolean => {
+   if (typeof value === "string") return inlineMediaKeys.has(key.toLowerCase()) && /^data:[^,]*;base64,/i.test(value.trim());
+   if (Array.isArray(value)) return value.some(item => containsInlineMedia(item,key));
+   if (value && typeof value === "object") return Object.entries(value as Record<string,unknown>).some(([childKey,child]) => containsInlineMedia(child,childKey));
+   return false;
+  };
+  if (containsInlineMedia(profile)) throw new HttpError(413,"INLINE_MEDIA_NOT_ALLOWED","Upload profile images to Cloudflare R2 before saving the profile.");
+  if (profile.photoDataUrl !== undefined && profile.photoDataUrl !== null && typeof profile.photoDataUrl !== "string") throw new HttpError(400,"INVALID_PROFILE_MEDIA","Profile photo reference must be a string.");
+  if (Array.isArray(profile.profilePhotos) && profile.profilePhotos.length > 12) throw new HttpError(400,"TOO_MANY_PROFILE_PHOTOS","A profile can contain at most 12 photo references.");
+  if (Array.isArray(profile.profilePhotos) && profile.profilePhotos.some(item => typeof item !== "string" || item.length > 2048)) throw new HttpError(400,"INVALID_PROFILE_MEDIA","Profile photo references must be strings no longer than 2048 characters.");
+  const serializedProfile = JSON.stringify(profile);
+  if (new TextEncoder().encode(serializedProfile).byteLength > 32768) throw new HttpError(413,"PROFILE_TOO_LARGE","Profile metadata exceeds the 32 KB limit.");
   const now=new Date(deps.nowMs).toISOString(), username=typeof profile.username==="string"?profile.username.trim().toLowerCase():"";
   if(username && !/^[a-z0-9._]{3,30}$/.test(username)) throw new HttpError(400,"INVALID_USERNAME","Username must be 3–30 characters using letters, numbers, dots or underscores.");
   const stmts=[
    env.DB.prepare("INSERT INTO users(uid,email,created_at,updated_at) VALUES(?,?,?,?) ON CONFLICT(uid) DO UPDATE SET email=COALESCE(excluded.email,users.email),updated_at=excluded.updated_at").bind(user.uid,user.email??null,now,now),
-   env.DB.prepare("INSERT INTO public_profiles(uid,username,discoverable,suspended,photos_visibility,videos_visibility,info_visibility,geohash,geohash3,geohash4,test_community_id,payload,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET username=excluded.username,discoverable=excluded.discoverable,suspended=excluded.suspended,photos_visibility=excluded.photos_visibility,videos_visibility=excluded.videos_visibility,info_visibility=excluded.info_visibility,geohash=excluded.geohash,geohash3=excluded.geohash3,geohash4=excluded.geohash4,test_community_id=excluded.test_community_id,payload=excluded.payload,updated_at=excluded.updated_at").bind(user.uid,username||null,profile.discoverable===false?0:1,profile.suspended===true?1:0,profile.photosVisibility??"EVERYONE",profile.videosVisibility??"EVERYONE",profile.infoVisibility??"EVERYONE",profile.geohash??null,profile.geohash3??null,profile.geohash4??null,profile.testCommunityId??null,JSON.stringify(profile),now,now),
+   env.DB.prepare("INSERT INTO public_profiles(uid,username,discoverable,suspended,photos_visibility,videos_visibility,info_visibility,geohash,geohash3,geohash4,test_community_id,payload,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET username=excluded.username,discoverable=excluded.discoverable,suspended=excluded.suspended,photos_visibility=excluded.photos_visibility,videos_visibility=excluded.videos_visibility,info_visibility=excluded.info_visibility,geohash=excluded.geohash,geohash3=excluded.geohash3,geohash4=excluded.geohash4,test_community_id=excluded.test_community_id,payload=excluded.payload,updated_at=excluded.updated_at").bind(user.uid,username||null,profile.discoverable===false?0:1,profile.suspended===true?1:0,profile.photosVisibility??"EVERYONE",profile.videosVisibility??"EVERYONE",profile.infoVisibility??"EVERYONE",profile.geohash??null,profile.geohash3??null,profile.geohash4??null,profile.testCommunityId??null,serializedProfile,now,now),
    env.DB.prepare("DELETE FROM usernames WHERE uid=?").bind(user.uid)
   ];
   if(username) stmts.push(env.DB.prepare("INSERT INTO usernames(username,uid,created_at) VALUES(?,?,?)").bind(username,user.uid,now));
