@@ -1,3 +1,4 @@
+import { handleD1ProfileRequest } from "./d1Social.ts";
 import {
   deletePublicMediaFromCloudinary,
   getCloudinaryConfig,
@@ -625,6 +626,10 @@ export async function handleRequest(
         signingConfigured: Boolean(env.MEDIA_SIGNING_SECRET?.trim()),
         testCommunityConfigured: isServiceAccountConfigured(env),
       });
+    }
+
+    if (path.startsWith("/v1/profile")) {
+      return await handleD1ProfileRequest(request, env, { nowMs: deps.nowMs?.() ?? Date.now(), nowSec: deps.nowSec, fetcher: deps.fetcher, overrideKeyByKid: deps.overrideKeyByKid });
     }
 
     if ((method === "POST" || method === "PUT") && path === "/media/upload") {
