@@ -40,6 +40,9 @@ class ReelsScreenUiTest {
 
     @Test
     fun videoFeedScreen_supportsVerticalSwipeLikeCommentSaveFollowAndMute() {
+        // The active Reel intentionally has an infinite rotating artwork animation.
+        // Freeze the Compose test clock so Espresso can become idle deterministically.
+        composeTestRule.mainClock.autoAdvance = false
         val creator1 = PublicProfile(
             userId = "creator_1",
             displayName = "Elena Vance",
@@ -175,6 +178,7 @@ class ReelsScreenUiTest {
         composeTestRule.onNodeWithTag("reels_vertical_pager").performTouchInput {
             swipeUp()
         }
+        composeTestRule.mainClock.advanceTimeBy(700L)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("reel_page_reel_b").assertIsDisplayed()
         composeTestRule.onAllNodesWithText("@mateo.films", substring = true)[0].assertIsDisplayed()
@@ -185,6 +189,8 @@ class ReelsScreenUiTest {
     @Test
     @Config(sdk = [35], qualifiers = "w900dp-h640dp-xxhdpi")
     fun videoFeedScreen_enforces9By16StageOnWideLandscapeViewport() {
+        // Prevent the active Reel's intentional infinite rotation from blocking Espresso idleness.
+        composeTestRule.mainClock.autoAdvance = false
         val reel = VideoPost(
             id = "reel_wide",
             userId = "creator_1",
