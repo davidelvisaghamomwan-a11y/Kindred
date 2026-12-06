@@ -108,7 +108,6 @@ class VerificationFlowTest {
             phoneVerified = true,
             selfieCaptured = true,
             selfieDataUrl = "https://example.com/selfie.jpg",
-            paymentStatus = "NONE",
             verificationStatus = "IN_PROGRESS"
         )
 
@@ -223,7 +222,6 @@ class VerificationFlowTest {
             selfieCaptured = true,
             planId = "quarterly_blue",
             planTitle = "Quarterly Plus",
-            paymentStatus = "ACTIVE",
             verificationStatus = "IN_PROGRESS"
         )
 
