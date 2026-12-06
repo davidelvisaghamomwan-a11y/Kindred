@@ -308,7 +308,7 @@ fun SettingsScreen(
                         InstagramSettingsRow(
                             icon = Icons.Outlined.Verified,
                             title = "Blue Tick Verification",
-                            subtitle = if (myProfile?.isVerified == true) "Verified badge active" else "Phone OTP, live selfie & payment plan",
+                            subtitle = if (myProfile?.isVerified == true) "Verified badge active" else "Phone OTP and live selfie • Free review",
                             trailingValue = if (myProfile?.isVerified == true) "Active" else "Verify",
                             trailingValueColor = if (myProfile?.isVerified == true) InstagramBlueLink else MaterialTheme.colorScheme.onSurfaceVariant,
                             onClick = onOpenVerification,
