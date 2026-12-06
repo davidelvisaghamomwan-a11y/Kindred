@@ -2364,7 +2364,9 @@ class SocialAndMediaRepository(
             withTimeout(CloudMediaStorageService.UPLOAD_TIMEOUT_MS) {
                 val payload = mutableMapOf<String, Any>(
                     "userId" to uid,
-                    "authorName" to (authorProfile?.displayName ?: fallbackName ?: "Kindred Member").take(40),
+                    "authorName" to (authorProfile?.displayName?.trim()?.takeIf { it.isNotBlank() }
+                        ?: fallbackName?.trim()?.takeIf { it.isNotBlank() }
+                        ?: "Kindred Member").take(40),
                     "mediaType" to mediaType,
                     "caption" to cleanCaption,
                     "likedByUids" to emptyList<String>(),
