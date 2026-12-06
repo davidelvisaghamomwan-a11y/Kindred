@@ -50,6 +50,7 @@ function safePostPayload(input: Record<string, unknown>, author: Record<string, 
   if (caption.length > 2200) throw new HttpError(400, "CAPTION_TOO_LONG", "Post captions cannot exceed 2200 characters.");
   const mediaType = typeof input.mediaType === "string" ? input.mediaType.toUpperCase() : "NONE";
   if (!["NONE", "PHOTO", "VIDEO", "CAROUSEL"].includes(mediaType)) throw new HttpError(400, "INVALID_MEDIA_TYPE", "Unsupported post media type.");
+  if (mediaType === "NONE" && !caption) throw new HttpError(400, "EMPTY_POST", "A post needs a caption or media.");
   const paths = Array.isArray(input.mediaStoragePaths) ? input.mediaStoragePaths : [];
   if (paths.length > 10 || paths.some(path => !isValidD1PostStorageKey(path))) throw new HttpError(400, "INVALID_MEDIA_REFERENCE", "Post media must use valid R2 object keys.");
   const single = input.mediaStoragePath;
