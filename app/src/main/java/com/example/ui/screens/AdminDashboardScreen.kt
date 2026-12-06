@@ -36,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -247,17 +248,23 @@ fun AdminDashboardScreen(
                 .navigationBarsPadding()
                 .testTag("admin_dashboard_screen")
         ) {
-            TabRow(selectedTabIndex = selectedTab) {
+            val activeReports = remember(reports) {
+                reports.filter { it.status.uppercase() == "OPEN" || it.status.isBlank() }
+            }
+            ScrollableTabRow(
+                selectedTabIndex = selectedTab,
+                edgePadding = 16.dp
+            ) {
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("Reports (${reports.size})") },
+                    text = { Text("Reports (${activeReports.size})", maxLines = 1) },
                     modifier = Modifier.testTag("admin_tab_reports")
                 )
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text("Members (${allProfiles.size})") },
+                    text = { Text("Members (${allProfiles.size})", maxLines = 1) },
                     modifier = Modifier.testTag("admin_tab_members")
                 )
                 Tab(
@@ -291,7 +298,17 @@ fun AdminDashboardScreen(
                 ) {
                     when (selectedTab) {
                         0 -> {
-                            items(reports, key = { it.id }) { report ->
+                            if (activeReports.isEmpty()) {
+                                item(key = "admin_no_active_reports") {
+                                    Text(
+                                        text = "No pending reports on the board. All cases resolved!",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(24.dp)
+                                    )
+                                }
+                            }
+                            items(activeReports, key = { it.id }) { report ->
                                 val target = profilesByUid[report.reportedUid]
                                 val authorLabel = target?.displayName?.takeIf { it.isNotBlank() }
                                     ?: report.reportedUid
