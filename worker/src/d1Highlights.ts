@@ -29,7 +29,7 @@ function sanitizeStoryItems(uid:string,value:unknown):Record<string,unknown>[] {
     if(!item||typeof item!=="object"||Array.isArray(item)) throw new HttpError(400,"INVALID_STORY_ITEMS","Invalid story item.");
     const source=item as Record<string,unknown>;
     if(source.userId!==uid || !isValidD1HighlightStoryKey(uid,source.mediaStoragePath)) throw new HttpError(400,"INVALID_STORY_ITEMS","Highlight story items must belong to this profile and reference its R2 stories folder.");
-    if(source.thumbnailStoragePath!=null&&!validStoryKey(uid,source.thumbnailStoragePath)) throw new HttpError(400,"INVALID_STORY_ITEMS","Invalid highlight thumbnail reference.");
+    if(source.thumbnailStoragePath!=null&&!isValidD1HighlightStoryKey(uid,source.thumbnailStoragePath)) throw new HttpError(400,"INVALID_STORY_ITEMS","Invalid highlight thumbnail reference.");
     if(Object.values(source).some(v=>typeof v==="string"&&/^data:[^,]*;base64,/i.test(v))) throw new HttpError(413,"INLINE_MEDIA_NOT_ALLOWED","Highlight media must remain in R2.");
     return {
       id:typeof source.id==="string"?source.id.slice(0,128):"",
@@ -73,7 +73,7 @@ export async function handleD1HighlightRequest(request:Request,env:Env,deps:High
     const title=typeof body.title==="string"?body.title.trim().slice(0,40):"Highlight";
     if(!title) throw new HttpError(400,"INVALID_TITLE","Highlight title is required.");
     const cover=body.coverStoragePath;
-    if(cover!=null&&!validStoryKey(user.uid,cover)) throw new HttpError(400,"INVALID_MEDIA_REFERENCE","Highlight cover must use your own R2 stories folder.");
+    if(cover!=null&&!isValidD1HighlightStoryKey(user.uid,cover)) throw new HttpError(400,"INVALID_MEDIA_REFERENCE","Highlight cover must use your own R2 stories folder.");
     if(typeof cover==="string"&&!await env.KINDRED_PUBLIC.head(cover)) throw new HttpError(400,"MEDIA_NOT_FOUND","Highlight cover was not found in R2.");
     const storyItems=sanitizeStoryItems(user.uid,body.storyItems);
     const id=crypto.randomUUID(),now=iso(deps.nowMs);
@@ -116,7 +116,7 @@ export async function handleD1HighlightRequest(request:Request,env:Env,deps:High
     const title=body.title===undefined?String(existing.title??"Highlight"):typeof body.title==="string"?body.title.trim().slice(0,40):"";
     if(!title) throw new HttpError(400,"INVALID_TITLE","Highlight title is required.");
     const cover=body.coverStoragePath===undefined?existing.coverStoragePath:body.coverStoragePath;
-    if(cover!=null&&!validStoryKey(row.owner_uid,cover)) throw new HttpError(400,"INVALID_MEDIA_REFERENCE","Highlight cover must use its owner's R2 stories folder.");
+    if(cover!=null&&!isValidD1HighlightStoryKey(row.owner_uid,cover)) throw new HttpError(400,"INVALID_MEDIA_REFERENCE","Highlight cover must use its owner's R2 stories folder.");
     if(typeof cover==="string"&&!await env.KINDRED_PUBLIC.head(cover)) throw new HttpError(400,"MEDIA_NOT_FOUND","Highlight cover was not found in R2.");
     const storyItems=body.storyItems===undefined?(Array.isArray(existing.storyItems)?existing.storyItems as Record<string,unknown>[]:[]):sanitizeStoryItems(row.owner_uid,body.storyItems);
     const payload={...existing,userId:row.owner_uid,title,coverStoragePath:typeof cover==="string"?cover:null,storyItems,createdAt:row.created_at};
