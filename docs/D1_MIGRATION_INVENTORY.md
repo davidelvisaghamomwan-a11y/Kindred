@@ -214,3 +214,13 @@ The first Worker CI run exposed two Firestore query-shape type errors in `feedWo
 - These endpoints now fail closed with HTTP 503 (`FEED_OFFLOAD_NOT_READY`) until an authenticated, per-viewer privacy-filtered D1 feed is implemented. The Android `CloudflareWorkerFeedDataSource` already falls back to the existing Firestore repository when the Worker returns a non-success response; its feature flag remains disabled by default.
 - The scheduled/admin snapshot refresh now deletes the three legacy KV snapshot keys instead of repopulating them. This avoids leaving unfiltered feed, reel, or discovery data available in KV after the change is deployed.
 - Do not re-enable the feed offload flag until the replacement verifies Firebase identity, block relationships in both directions, private-account/follower access, profile section visibility, pagination, and test-community boundaries server-side.
+
+## D1 feed-post API stage (staged; Android repositories not switched)
+
+- Added authenticated `/v1/posts` create/list endpoints and per-post like, save, comment list/create, comment like/delete, and post delete operations.
+- Firebase UID is derived from the verified ID token. Client-supplied author IDs and author names are ignored; author metadata comes from the authenticated user's stored profile.
+- Post media references are R2 object keys only, must be under the authenticated owner's `feed_posts` or `reels` directory, and cannot contain inline base64 data or arbitrary external URLs.
+- Feed reads enforce two-way block checks, private/non-discoverable profile follower access, test-community membership, and moderation staff access on the Worker. Pagination uses a stable timestamp-plus-ID cursor.
+- Post and comment likes/saves are normalized into relation tables. Moderator removals write the admin activity log and moderation notice tables.
+- Android `KindredMediaApiClient` now has authenticated adapters and client tests for feed retrieval, create, like, save, comments, and deletion. These methods are not yet wired into the production repositories; Firestore remains the active fallback.
+- Required next validation before enabling: apply the migration only to a non-production D1 test database, run route-level integration tests with realistic D1 fixtures, verify media authorization and moderator audit behaviour, then compare Android model rendering and repository behaviour. Do not flip the feed feature flag or migrate live traffic yet.
