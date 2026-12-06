@@ -336,3 +336,54 @@ A read-only query of the completed archive grouped records by exact collection p
 - The read-only inspection did not write to D1, R2 or Firebase. No source records or media objects were changed.
 
 These observations are now the required source-of-truth inputs for the normalized importer and media migration. The existing archive completion flag means only that source documents were copied into the archive table; it does not mean these transformations have happened.
+
+
+## Live import and privacy remediation verification (2026-12-06)
+
+A first idempotent normalized import batch has now been applied to the live D1 database. These are live row counts observed after the batch:
+
+| D1 table | Rows |
+|---|---:|
+| users | 8 |
+| private_users | 8 |
+| public_profiles | 8 |
+| usernames | 4 |
+| presence | 8 |
+| follows | 14 |
+| friend_requests | 6 |
+| posts (feed + video) | 19 |
+| post_likes | 24 |
+| comments | 18 |
+| matches | 7 |
+| match_participants | 14 |
+| messages | 39 |
+| typing_status | 9 |
+| calls | 23 |
+| call_participants | 46 |
+| swipes | 17 |
+| profile_views | 13 |
+| reports | 1 |
+| moderation_notices | 4 |
+| fcm_tokens | 13 |
+| verifications | 2 |
+| test_communities | 1 |
+| test_community_members | 1 |
+
+The importer preserved private account fields in `private_users`, kept email in the private `users.email` column, and stripped inline Base64 data URLs from imported live JSON payloads. Post records that had inline Base64 media were marked with `mediaMigrationPending`; media bytes must be moved to R2 before those records can be considered fully cut over. One profile-view record was not imported because its viewer/target UID reference is absent from the imported user set; it remains in the raw archive for reconciliation.
+
+The following live D1 tables remain empty because matching source records have not yet been imported or were not found in the raw archive inventory: `stories`, `story_views`, `story_likes`, `story_highlights`, `profile_videos`, `wallet_accounts`, `wallet_transactions`, `gift_transfers`, and `gift_withdrawals`. This is not proof that the corresponding product features are ready for cutover. The raw archive still contains 890 documents and all 65 migration queues are DONE. Do not delete the archive until all remaining collection paths, media chunks, Base64 fields, and reference gaps are accounted for.
+
+### Private R2 object remediation
+
+The verification selfie previously found in the public bucket under a key prefixed with `private/` was copied to the private bucket at `users/{uid}/verification/{filename}`. The private copy was verified at 33,673 bytes with the same ETag as the source. The public source object was then deleted and a follow-up list confirmed it is absent from the public bucket. The private key follows the Worker's `classifyObjectKey` contract, which derives the owner UID and private category from the path when custom metadata is absent. Verify signed retrieval and owner-only access in the deployed Worker before production cutover.
+
+### Remaining cutover blockers
+
+- Reassemble the 290 archived audio chunks, 57 video chunks, and 8 message media chunks in sequence; validate declared counts/byte sizes/checksums; upload to private/public R2 according to visibility; update D1 references.
+- Extract legacy Base64 media from profiles, posts, comments, and messages into R2; update storage paths and clear the pending flags only after byte-level verification.
+- Import or explicitly classify every remaining archive collection (including test activity/deletion records and nested media metadata) and reconcile the one unresolved profile-view reference.
+- Complete stories/highlights, wallet/gift data only where source records exist; do not fabricate records.
+- Finish authenticated Worker endpoints and Android repository/listener cutover, run parity checks, and prove rollback before changing Firebase reads/writes.
+- Reconcile the migration branch with the 12 commits currently on `main`; no merge is authorized until overlapping changes are reviewed and CI is green.
+
+This live import was applied directly through the Cloudflare D1 API as an idempotent migration batch. The repository still needs a committed, resumable importer with an explicit reject ledger and automated parity tests before this operation is considered production-grade.
