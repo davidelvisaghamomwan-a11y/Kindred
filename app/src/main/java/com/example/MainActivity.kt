@@ -427,6 +427,7 @@ private fun MainKindredApp(
     val seenActivityIdsState by viewModel.seenActivityIdsState.collectAsStateWithLifecycle()
     val profileViewsState by viewModel.profileViewsState.collectAsStateWithLifecycle()
     val profileLikesState by viewModel.profileLikesState.collectAsStateWithLifecycle()
+    val giftWalletState by viewModel.giftWalletState.collectAsStateWithLifecycle()
     val favoritesState by viewModel.favoritesState.collectAsStateWithLifecycle()
     val activeStoriesState by viewModel.activeStoriesState.collectAsStateWithLifecycle()
     val videoFeedState by viewModel.videoFeedState.collectAsStateWithLifecycle()
@@ -475,6 +476,7 @@ private fun MainKindredApp(
     var isFeedVideoMuted by remember { mutableStateOf(true) }
 
     val context = LocalContext.current
+    LaunchedEffect(user.uid) { viewModel.refreshGiftWallet() }
     val credentialManager = remember(context) { runCatching { CredentialManager.create(context) }.getOrNull() }
     val lifecycleOwner = LocalLifecycleOwner.current
     val presenceScope = rememberCoroutineScope()
@@ -1067,6 +1069,11 @@ private fun MainKindredApp(
                                 composable(ROUTE_HOME) {
                                     HomeFeedScreen(
                                         myProfile = data.myProfile,
+                                        giftWallet = giftWalletState,
+                                        onRefreshGiftWallet = { viewModel.refreshGiftWallet() },
+                                        onRequestGiftWithdrawal = { amount ->
+                                            viewModel.requestGiftWithdrawal(amount) { _, _ -> }
+                                        },
                                         candidates = data.discoveryCandidates,
                                         onReportUser = { candidate, reason, details, alsoBlock ->
                                             viewModel.reportUser(
@@ -1999,6 +2006,10 @@ private fun MainKindredApp(
                                             navController.navigate("$ROUTE_FRIENDS_HUB_BASE?tab=$tabIndex") {
                                                 launchSingleTop = true
                                             }
+                                        },
+                                        giftWallet = giftWalletState,
+                                        onSendGift = { recipientUid, amount, message, onComplete ->
+                                            viewModel.sendGiftCoins(recipientUid, amount, message, onComplete)
                                         },
                                         onMessageClick = { profileToMsg ->
                                             viewModel.startDirectConversation(profileToMsg) {
