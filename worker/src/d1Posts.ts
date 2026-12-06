@@ -115,9 +115,11 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method.toUpperCase();
+  const isReelRoute = path === "/v1/reels" || path.startsWith("/v1/reels/");
+  const collectionPath = isReelRoute ? "/v1/reels" : "/v1/posts";
   const isStaff = await staff(deps, user);
 
-  if (path === "/v1/posts" && method === "POST") {
+  if (path === collectionPath && method === "POST") {
     const body = await request.json().catch(() => null) as Record<string, unknown> | null;
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "INVALID_BODY", "A post object is required.");
     const authorRow = await db.prepare("SELECT payload FROM public_profiles WHERE uid=?").bind(user.uid).first<{payload: string}>();
@@ -125,12 +127,13 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
     const author = parseObject(authorRow.payload);
     if (author.suspended === true) throw new HttpError(403, "ACCOUNT_SUSPENDED", "This account cannot publish posts.");
     const payload = safePostPayload(body, author);
+    if (isReelRoute && payload.mediaType !== "VIDEO") throw new HttpError(400, "INVALID_REEL_MEDIA", "A reel must contain video media.");
     const mediaKeys = [
       ...(typeof payload.mediaStoragePath === "string" ? [payload.mediaStoragePath] : []),
       ...(Array.isArray(payload.mediaStoragePaths) ? payload.mediaStoragePaths as string[] : []),
       ...(typeof payload.thumbnailStoragePath === "string" ? [payload.thumbnailStoragePath] : []),
     ];
-    if (mediaKeys.some(key => !isD1PostMediaOwnedBy(user.uid, key))) {
+    if (mediaKeys.some(key => !isD1PostMediaOwnedBy(user.uid, key) || (isReelRoute && !key.startsWith(`users/${user.uid}/reels/`)))) {
       throw new HttpError(403, "MEDIA_NOT_OWNED", "Post media must belong to your own feed or reel storage folder.");
     }
     payload.userId = user.uid;
@@ -141,10 +144,10 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
     const testCommunityId = typeof author.testCommunityId === "string" ? author.testCommunityId : null;
     await db.prepare("INSERT INTO posts(id,author_uid,media_type,visibility,test_community_id,created_at,updated_at,payload) VALUES(?,?,?,?,?,?,?,?)")
       .bind(id, user.uid, payload.mediaType, visibility, testCommunityId, now, now, JSON.stringify(payload)).run();
-    return json({ ok: true, id, post: { id, ...payload, createdAt: now } }, 201);
+    return json({ ok: true, id, [isReelRoute ? "reel" : "post"]: { id, ...payload, createdAt: now } }, 201);
   }
 
-  if (path === "/v1/posts" && method === "GET") {
+  if (path === collectionPath && method === "GET") {
     const rawLimit = Number(url.searchParams.get("limit") ?? 20);
     const limit = Math.max(1, Math.min(50, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 20));
     const rawCursor = url.searchParams.get("before");
@@ -158,7 +161,7 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
       cursorId = rawCursor.slice(separator + 1);
     }
     const rows = await db.prepare(
-      "SELECT id,author_uid,test_community_id,created_at,payload FROM posts WHERE (? IS NULL OR created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC,id DESC LIMIT ?"
+      `SELECT id,author_uid,test_community_id,created_at,payload FROM posts WHERE ${isReelRoute ? "media_type='VIDEO' AND " : ""}(? IS NULL OR created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC,id DESC LIMIT ?`
     ).bind(cursorAt, cursorAt, cursorAt, cursorId, limit + 1).all<{id:string;author_uid:string;test_community_id:string|null;created_at:string;payload:string}>();
     const posts = [];
     for (const row of rows.results.slice(0, limit)) {
@@ -168,16 +171,16 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
       const count = await db.prepare("SELECT COUNT(*) AS count FROM post_likes WHERE post_id=?").bind(row.id).first<{count:number}>();
       posts.push({ id: row.id, ...parseObject(row.payload), likedByMe: Boolean(liked), savedByMe: Boolean(saved), likesCount: Number(count?.count ?? 0), createdAt: row.created_at });
     }
-    return json({ ok: true, posts, nextCursor: rows.results.length > limit && rows.results[limit - 1] ? `${rows.results[limit - 1].created_at}|${rows.results[limit - 1].id}` : null });
+    return json({ ok: true, [isReelRoute ? "reels" : "posts"]: posts, nextCursor: rows.results.length > limit && rows.results[limit - 1] ? `${rows.results[limit - 1].created_at}|${rows.results[limit - 1].id}` : null });
   }
 
-  const match = path.match(/^\/v1\/posts\/([^/]+)(?:\/(like|save|comments)(?:\/([^/]+)(?:\/(like))?)?)?$/);
+  const match = path.match(/^\/v1\/(posts|reels)\/([^/]+)(?:\/(like|save|comments)(?:\/([^/]+)(?:\/(like))?)?)?$/);
   if (!match) throw new HttpError(404, "NOT_FOUND", "Post route not found.");
-  const postId = decodeURIComponent(match[1]);
+  const postId = decodeURIComponent(match[2]);
   if (!postId || postId.length > 128) throw new HttpError(400, "INVALID_POST_ID", "Invalid post identifier.");
-  const action = match[2] ?? "";
-  const commentId = match[3] ? decodeURIComponent(match[3]) : "";
-  const nestedAction = match[4] ?? "";
+  const action = match[3] ?? "";
+  const commentId = match[4] ? decodeURIComponent(match[4]) : "";
+  const nestedAction = match[5] ?? "";
   const post = await db.prepare("SELECT id,author_uid,test_community_id,created_at,payload FROM posts WHERE id=?").bind(postId)
     .first<{id:string;author_uid:string;test_community_id:string|null;created_at:string;payload:string}>();
   if (!post) throw new HttpError(404, "NOT_FOUND", "Post not found.");
@@ -189,9 +192,9 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
     if (post.author_uid !== user.uid && isStaff) {
       const now = iso(deps.nowMs);
       await db.prepare("INSERT INTO admin_activity_log(id,actor_uid,target_uid,created_at,payload) VALUES(?,?,?,?,?)")
-        .bind(crypto.randomUUID(), user.uid, post.author_uid, now, JSON.stringify({ action: "DELETE_POST", contentId: postId, contentType: "POST" })).run();
+        .bind(crypto.randomUUID(), user.uid, post.author_uid, now, JSON.stringify({ action: isReelRoute ? "DELETE_REEL" : "DELETE_POST", contentId: postId, contentType: isReelRoute ? "REEL" : "POST" })).run();
       await db.prepare("INSERT INTO moderation_notices(id,target_uid,moderator_uid,is_read,created_at,payload) VALUES(?,?,?,?,?,?)")
-        .bind(crypto.randomUUID(), post.author_uid, user.uid, 0, now, JSON.stringify({ contentType: "POST", contentId: postId, reason: "Removed by moderation" })).run();
+        .bind(crypto.randomUUID(), post.author_uid, user.uid, 0, now, JSON.stringify({ contentType: isReelRoute ? "REEL" : "POST", contentId: postId, reason: "Removed by moderation" })).run();
     }
     return json({ ok: true, deleted: true });
   }
