@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { serializeD1Profile } from "../src/d1Social.ts";
+import { profileVisibilityAllowed, serializeD1Profile } from "../src/d1Social.ts";
 import { HttpError } from "../src/types.ts";
 
 function expectHttpError(fn: () => unknown, status: number, code: string): void {
@@ -57,4 +57,26 @@ test("D1 profile serializer rejects malformed photo references", () => {
     400,
     "INVALID_PROFILE_MEDIA",
   );
+});
+
+test("FOLLOWERS_ONLY visibility does not grant access to friends or direct matches", () => {
+  assert.equal(profileVisibilityAllowed("FOLLOWERS_ONLY", true, false, false), true);
+  assert.equal(profileVisibilityAllowed("FOLLOWERS_ONLY", false, true, false), false);
+  assert.equal(profileVisibilityAllowed("FOLLOWERS_ONLY", false, false, true), false);
+});
+
+test("FRIENDS_ONLY visibility preserves follower and friendship access", () => {
+  assert.equal(profileVisibilityAllowed("FRIENDS_ONLY", true, false, false), true);
+  assert.equal(profileVisibilityAllowed("FRIENDS_ONLY", false, true, false), true);
+  assert.equal(profileVisibilityAllowed("FRIENDS_ONLY", false, false, true), false);
+});
+
+test("MATCHES_AND_FRIENDS visibility allows followers, friends and matches", () => {
+  assert.equal(profileVisibilityAllowed("MATCHES_AND_FRIENDS", true, false, false), true);
+  assert.equal(profileVisibilityAllowed("MATCHES_AND_FRIENDS", false, true, false), true);
+  assert.equal(profileVisibilityAllowed("MATCHES_AND_FRIENDS", false, false, true), true);
+});
+
+test("Unknown profile visibility values fail closed", () => {
+  assert.equal(profileVisibilityAllowed("UNKNOWN", true, true, true), false);
 });
