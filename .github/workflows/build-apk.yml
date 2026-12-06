@@ -7,6 +7,11 @@ on:
 permissions:
   contents: write
 
+# Keep only the newest APK build for a branch; older commits are superseded.
+concurrency:
+  group: kindred-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-apk:
     name: Assemble Release & Debug APK
