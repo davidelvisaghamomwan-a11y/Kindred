@@ -105,6 +105,7 @@ import java.io.File
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.ui.res.stringResource
 import com.example.R
@@ -949,10 +950,11 @@ fun CreateStoryStudioDialog(
                                     },
                                     enabled = !isPublishing,
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color.White,
-                                        contentColor = Color.Black
+                                        containerColor = Color(0xFF1E1E26),
+                                        contentColor = Color.White
                                     ),
                                     shape = RoundedCornerShape(26.dp),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(48.dp)
@@ -968,11 +970,10 @@ fun CreateStoryStudioDialog(
                                     onClick = { showReviewAudienceSheet = true },
                                     enabled = !isPublishing,
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFF1E1E26),
-                                        contentColor = Color.White
+                                        containerColor = StoryCloseFriendsAccent,
+                                        contentColor = Color.Black
                                     ),
                                     shape = RoundedCornerShape(26.dp),
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(48.dp)
@@ -981,13 +982,36 @@ fun CreateStoryStudioDialog(
                                     Icon(
                                         Icons.Filled.Star,
                                         contentDescription = null,
-                                        tint = StoryCloseFriendsAccent,
+                                        tint = Color.Black,
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = stringResource(R.string.story_publish_close_friends),
                                         fontWeight = FontWeight.Bold
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White)
+                                        .clickable(enabled = !isPublishing) {
+                                            val cap = captionDraft.trim()
+                                            if (photoData != null) {
+                                                publishPhotoPayload(photoData, cap, StoryPublishAudience.YOUR_STORY, emptySet())
+                                            } else if (vidUpload != null) {
+                                                publishVideoPayload(vidUpload, null, cap, StoryPublishAudience.YOUR_STORY, emptySet())
+                                            }
+                                        }
+                                        .testTag("story_next_button"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = Color.Black
                                     )
                                 }
                             }
