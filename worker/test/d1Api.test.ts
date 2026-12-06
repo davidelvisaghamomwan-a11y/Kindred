@@ -7,7 +7,9 @@ import { SqliteD1Database } from "./d1TestHarness.ts";
 class StubR2Bucket implements R2BucketLike {
   readonly store = new Map<string, Uint8Array>();
   async put(key: string, value: ArrayBuffer | Uint8Array | ReadableStream<Uint8Array> | string): Promise<unknown> {
-    const bytes = value instanceof Uint8Array ? value : new Uint8Array(value instanceof ArrayBuffer ? value : 0);
+    const bytes = value instanceof Uint8Array
+      ? value
+      : new Uint8Array(value instanceof ArrayBuffer ? value : new ArrayBuffer(0));
     this.store.set(key, bytes);
     return { key };
   }

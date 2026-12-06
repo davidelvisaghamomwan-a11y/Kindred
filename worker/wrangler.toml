@@ -5,7 +5,6 @@ workers_dev = true
 
 [vars]
 FIREBASE_PROJECT_ID = "gen-lang-client-0075373033"
-FIRESTORE_DATABASE_ID = "ai-studio-android-kindred-f944b011-98ad-46e8-85f2-0ec16fe0da2b"
 # Configured in Cloudflare Dashboard Variables (avoid blanking it out during `wrangler deploy`):
 # CLOUDINARY_CLOUD_NAME = ""
 PRIVATE_URL_TTL_SECONDS = "86400"

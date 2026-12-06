@@ -17,6 +17,23 @@ test(
     assert.equal(health.publicBucketBound, true, "KINDRED_PUBLIC R2 binding missing on live Worker");
     assert.equal(health.cloudinaryConfigured, true, "Cloudinary env/secrets missing on live Worker");
     assert.equal(health.signingConfigured, true, "MEDIA_SIGNING_SECRET missing on live Worker");
+    assert.equal(health.d1Bound, true, "D1 binding missing on live Worker");
+  }
+);
+
+test(
+  "Live D1 social routes are deployed and require authentication (401, not 404)",
+  { skip: !liveBaseUrl },
+  async () => {
+    const postsRes = await fetch(`${liveBaseUrl}/api/v1/posts?limit=1&offset=0`);
+    const postsText = await postsRes.text();
+    console.log("LIVE /api/v1/posts (no auth) status:", postsRes.status, "body:", postsText);
+    assert.notEqual(
+      postsRes.status,
+      404,
+      "GET /api/v1/posts returned 404; the D1 social Worker build is not deployed. Redeploy the Worker before shipping the app."
+    );
+    assert.equal(postsRes.status, 401);
   }
 );
 

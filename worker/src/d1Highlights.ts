@@ -1,6 +1,5 @@
 import {
   asCleanString,
-  isAdminEmail,
   jsonOk,
   readJsonObject,
   requireDb,
@@ -8,6 +7,7 @@ import {
   validateR2StoragePathOwnedOrEmpty,
   validateSafeMediaUrlOrEmpty,
 } from "./d1Utils.ts";
+import { isAdminUser } from "./adminRoles.ts";
 import { HttpError } from "./types.ts";
 import type { Env, VerifiedFirebaseUser } from "./types.ts";
 
@@ -20,7 +20,6 @@ export async function handleHighlightRoutes(
   nowMs: number
 ): Promise<Response | null> {
   const db = requireDb(env);
-  const isAdmin = isAdminEmail(user.email, env);
 
   if (path === "/api/v1/highlights" && method === "POST") {
     const body = await readJsonObject(request);
@@ -87,7 +86,7 @@ export async function handleHighlightRoutes(
     const highlightId = requireValidId(decodeURIComponent(path.slice("/api/v1/highlights/".length)), "highlightId");
     const existing = await db.prepare(`SELECT user_id FROM story_highlights WHERE id = ? LIMIT 1`).bind(highlightId).first<{ user_id: string }>();
     if (!existing) throw new HttpError(404, "NOT_FOUND", "Story highlight not found.");
-    if (existing.user_id !== user.uid && !isAdmin) {
+    if (existing.user_id !== user.uid && !(await isAdminUser(env, user))) {
       throw new HttpError(403, "FORBIDDEN", "Only the owner or a moderator can delete this highlight.");
     }
     await db.prepare(`DELETE FROM story_highlights WHERE id = ?`).bind(highlightId).run();

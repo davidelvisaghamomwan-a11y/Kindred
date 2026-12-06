@@ -1,5 +1,6 @@
-import { fsDouble, fsTimestamp } from "./firebaseAdmin.ts";
-import type { FirebaseAdminBackend, FirestoreDocument, FirestoreWriteOp } from "./firebaseAdmin.ts";
+import { communityNumber, communityTimestamp } from "./testCommunityStore.ts";
+import type { CommunityDocument, CommunityWriteOp, TestCommunityStore } from "./testCommunityStore.ts";
+import type { FirebaseAuthAdminBackend } from "./firebaseAdmin.ts";
 import { encodeGeoHash } from "./geohash.ts";
 import {
   COMMENT_TEMPLATES,
@@ -124,7 +125,7 @@ function str(val: unknown, fallback = ""): string {
 
 function parseSummaryDoc(
   communityId: string,
-  doc: FirestoreDocument | null
+  doc: CommunityDocument | null
 ): TestCommunitySummary {
   const d = doc?.data ?? {};
   const rawStatus = str(d.status, "STOPPED").toUpperCase();
@@ -154,7 +155,7 @@ function parseSummaryDoc(
   };
 }
 
-function parseAccountDoc(doc: FirestoreDocument): TestAccountRecord {
+function parseAccountDoc(doc: CommunityDocument): TestAccountRecord {
   const d = doc.data;
   const interests = Array.isArray(d.interests)
     ? d.interests.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
@@ -185,11 +186,11 @@ function parseAccountDoc(doc: FirestoreDocument): TestAccountRecord {
 }
 
 export async function getOrInitCommunitySummary(
-  backend: FirebaseAdminBackend,
+  store: TestCommunityStore,
   communityId: string = DEFAULT_TEST_COMMUNITY_ID,
   nowMs: number = Date.now()
 ): Promise<TestCommunitySummary> {
-  const doc = await backend.getDocument(`testCommunities/${communityId}`);
+  const doc = await store.getDocument(`testCommunities/${communityId}`);
   if (doc) return parseSummaryDoc(communityId, doc);
 
   const initial: Record<string, unknown> = {
@@ -211,16 +212,17 @@ export async function getOrInitCommunitySummary(
     lastRunId: "",
     lockOwnerId: "",
     lockExpiresAtMs: 0,
-    createdAt: fsTimestamp(nowMs),
-    updatedAt: fsTimestamp(nowMs),
+    createdAt: communityTimestamp(nowMs),
+    updatedAt: communityTimestamp(nowMs),
   };
-  await backend.setDocument(`testCommunities/${communityId}`, initial);
+  await store.setDocument(`testCommunities/${communityId}`, initial);
   return parseSummaryDoc(communityId, { id: communityId, path: `testCommunities/${communityId}`, data: initial });
 }
 
 export async function generateTestCommunity(params: {
   env: Env;
-  backend: FirebaseAdminBackend;
+  store: TestCommunityStore;
+  authAdmin: FirebaseAuthAdminBackend;
   workerOrigin: string;
   communityId?: string;
   seedInitialActivity?: boolean;
@@ -232,7 +234,7 @@ export async function generateTestCommunity(params: {
   const nowMs = params.nowMs ?? Date.now();
   const profiles = params.profiles ?? FICTIONAL_TEST_PROFILES;
 
-  const summary = await getOrInitCommunitySummary(params.backend, communityId, nowMs);
+  const summary = await getOrInitCommunitySummary(params.store, communityId, nowMs);
   if (summary.status === "DELETING") {
     throw new HttpError(409, "COMMUNITY_DELETING", "Cannot generate accounts while test community deletion is in progress.");
   }
@@ -241,10 +243,10 @@ export async function generateTestCommunity(params: {
   }
 
   const genLockId = randomShortId("gen");
-  await params.backend.patchDocument(`testCommunities/${communityId}`, {
+  await params.store.patchDocument(`testCommunities/${communityId}`, {
     lockOwnerId: genLockId,
     lockExpiresAtMs: nowMs + LEASE_TTL_MS,
-    updatedAt: fsTimestamp(nowMs),
+    updatedAt: communityTimestamp(nowMs),
   });
 
   let createdCount = 0;
@@ -253,18 +255,18 @@ export async function generateTestCommunity(params: {
   const todayKey = todayUtcKey(nowMs);
 
   try {
-    const existingAccountDocs = await params.backend.runQuery({
+    const existingAccountDocs = await params.store.runQuery({
       collectionId: "testCommunityAccounts",
       filters: [{ field: "testCommunityId", op: "EQUAL", value: communityId }],
     });
-    const existingByUid = new Map<string, FirestoreDocument>(
+    const existingByUid = new Map<string, CommunityDocument>(
       existingAccountDocs.map((doc) => [doc.id, doc])
     );
 
     for (const seed of profiles) {
       const existingAccount = existingByUid.get(seed.uid);
       const existingPublic = existingAccount
-        ? await params.backend.getDocument(`publicProfiles/${seed.uid}`)
+        ? await params.store.getDocument(`publicProfiles/${seed.uid}`)
         : null;
 
       if (existingAccount && existingPublic && existingPublic.data.isTestAccount === true) {
@@ -301,20 +303,20 @@ export async function generateTestCommunity(params: {
           profilePhotos: [avatarUpload.mediaUrl],
           photoStoragePaths: [avatarUpload.objectKey],
           avatarSeed: seed.avatarSeed,
-          updatedAt: fsTimestamp(nowMs),
+          updatedAt: communityTimestamp(nowMs),
         };
 
         await Promise.all([
-          params.backend.patchDocument(`publicProfiles/${seed.uid}`, photoFields),
-          params.backend.patchDocument(`geoCells/${geohash3}/profiles/${seed.uid}`, photoFields),
-          params.backend.patchDocument(`geoCells/${geohash4}/profiles/${seed.uid}`, photoFields),
-          params.backend.patchDocument(`testCommunityAccounts/${seed.uid}`, {
+          params.store.patchDocument(`publicProfiles/${seed.uid}`, photoFields),
+          params.store.patchDocument(`geoCells/${geohash3}/profiles/${seed.uid}`, photoFields),
+          params.store.patchDocument(`geoCells/${geohash4}/profiles/${seed.uid}`, photoFields),
+          params.store.patchDocument(`testCommunityAccounts/${seed.uid}`, {
             avatarUrl: avatarUpload.mediaUrl,
             avatarObjectKey: avatarUpload.objectKey,
             avatarCloudinaryPublicId: avatarUpload.cloudinaryPublicId ?? "",
-            updatedAt: fsTimestamp(nowMs),
+            updatedAt: communityTimestamp(nowMs),
           }),
-          params.backend.setDocument(`testMediaAssets/${assetId}`, {
+          params.store.setDocument(`testMediaAssets/${assetId}`, {
             assetId,
             ownerUid: seed.uid,
             testCommunityId: communityId,
@@ -345,7 +347,7 @@ export async function generateTestCommunity(params: {
       });
 
       // Always discard password immediately after creating Firebase Auth account.
-      await params.backend.createAuthUser({
+      await params.authAdmin.createAuthUser({
         uid: seed.uid,
         email: seed.email,
         password: generateCryptographicPassword(),
@@ -357,7 +359,7 @@ export async function generateTestCommunity(params: {
       const geohash7 = encodeGeoHash(seed.coarseLatitude, seed.coarseLongitude, 7);
       const geohash3 = geohash7.slice(0, 3);
       const geohash4 = geohash7.slice(0, 4);
-      const createdAtTs = fsTimestamp(nowMs);
+      const createdAtTs = communityTimestamp(nowMs);
       const dobYear = Math.max(1975, Math.min(2005, new Date(nowMs).getUTCFullYear() - seed.age));
       const dateOfBirth = `${dobYear}-05-15`;
 
@@ -368,8 +370,8 @@ export async function generateTestCommunity(params: {
         dateOfBirth,
         gender: seed.gender,
         bio: seed.bio,
-        coarseLatitude: fsDouble(seed.coarseLatitude),
-        coarseLongitude: fsDouble(seed.coarseLongitude),
+        coarseLatitude: communityNumber(seed.coarseLatitude),
+        coarseLongitude: communityNumber(seed.coarseLongitude),
         geohash: geohash7,
         geohash3,
         geohash4,
@@ -409,8 +411,8 @@ export async function generateTestCommunity(params: {
         maxAgePref: 60,
         maxDistanceKm: 100,
         hideOnlineStatus: false,
-        exactLatitude: fsDouble(seed.coarseLatitude),
-        exactLongitude: fsDouble(seed.coarseLongitude),
+        exactLatitude: communityNumber(seed.coarseLatitude),
+        exactLongitude: communityNumber(seed.coarseLongitude),
         isTestAccount: true,
         testCommunityId: communityId,
         createdAt: createdAtTs,
@@ -425,8 +427,8 @@ export async function generateTestCommunity(params: {
         dateOfBirth,
         gender: seed.gender,
         bio: seed.bio,
-        coarseLatitude: fsDouble(seed.coarseLatitude),
-        coarseLongitude: fsDouble(seed.coarseLongitude),
+        coarseLatitude: communityNumber(seed.coarseLatitude),
+        coarseLongitude: communityNumber(seed.coarseLongitude),
         interests: seed.interests,
         photoDataUrl: avatarUpload.mediaUrl,
         photoStoragePath: avatarUpload.objectKey,
@@ -448,7 +450,7 @@ export async function generateTestCommunity(params: {
         updatedAt: createdAtTs,
       };
 
-      const writes: FirestoreWriteOp[] = [
+      const writes: CommunityWriteOp[] = [
         { type: "set", path: `users/${seed.uid}`, data: privateUserData },
         { type: "set", path: `publicProfiles/${seed.uid}`, data: publicProfileData },
         {
@@ -526,23 +528,23 @@ export async function generateTestCommunity(params: {
         },
       ];
 
-      await params.backend.commitWrites(writes);
+      await params.store.commitWrites(writes);
       createdCount++;
     }
 
     totalAccounts = createdCount + existingCount;
-    await params.backend.patchDocument(`testCommunities/${communityId}`, {
+    await params.store.patchDocument(`testCommunities/${communityId}`, {
       status: summary.status === "STOPPED" ? "ACTIVE" : summary.status,
       targetAccountCount: profiles.length,
       totalGeneratedAccounts: totalAccounts,
       activeAccountsCount: totalAccounts,
-      updatedAt: fsTimestamp(nowMs),
+      updatedAt: communityTimestamp(nowMs),
     });
   } finally {
-    await params.backend.patchDocument(`testCommunities/${communityId}`, {
+    await params.store.patchDocument(`testCommunities/${communityId}`, {
       lockOwnerId: "",
       lockExpiresAtMs: 0,
-      updatedAt: fsTimestamp(Date.now()),
+      updatedAt: communityTimestamp(Date.now()),
     }).catch(() => undefined);
   }
 
@@ -550,7 +552,7 @@ export async function generateTestCommunity(params: {
   if (params.seedInitialActivity !== false && createdCount > 0 && summary.totalPostsCount === 0) {
     seededActivity = await runScheduledActivityTick({
       env: params.env,
-      backend: params.backend,
+      store: params.store,
       workerOrigin: params.workerOrigin,
       communityId,
       forceManual: true,
@@ -570,25 +572,25 @@ export async function generateTestCommunity(params: {
 }
 
 export async function setTestCommunityStatus(
-  backend: FirebaseAdminBackend,
+  store: TestCommunityStore,
   communityId: string = DEFAULT_TEST_COMMUNITY_ID,
   nextStatus: "ACTIVE" | "PAUSED" | "STOPPED",
   nowMs: number = Date.now()
 ): Promise<TestCommunitySummary> {
-  const current = await getOrInitCommunitySummary(backend, communityId, nowMs);
+  const current = await getOrInitCommunitySummary(store, communityId, nowMs);
   if (current.status === "DELETING") {
     throw new HttpError(409, "COMMUNITY_DELETING", "Cannot change automation status while deletion is active.");
   }
-  await backend.patchDocument(`testCommunities/${communityId}`, {
+  await store.patchDocument(`testCommunities/${communityId}`, {
     status: nextStatus,
-    updatedAt: fsTimestamp(nowMs),
+    updatedAt: communityTimestamp(nowMs),
   });
-  return getOrInitCommunitySummary(backend, communityId, nowMs);
+  return getOrInitCommunitySummary(store, communityId, nowMs);
 }
 
 export async function runScheduledActivityTick(params: {
   env: Env;
-  backend: FirebaseAdminBackend;
+  store: TestCommunityStore;
   workerOrigin: string;
   communityId?: string;
   forceManual?: boolean;
@@ -599,7 +601,7 @@ export async function runScheduledActivityTick(params: {
   const communityId = params.communityId?.trim() || DEFAULT_TEST_COMMUNITY_ID;
   const nowMs = params.nowMs ?? Date.now();
   const runId = randomShortId("tick");
-  const summary = await getOrInitCommunitySummary(params.backend, communityId, nowMs);
+  const summary = await getOrInitCommunitySummary(params.store, communityId, nowMs);
 
   if (summary.status === "DELETING") {
     return {
@@ -643,10 +645,10 @@ export async function runScheduledActivityTick(params: {
     };
   }
 
-  await params.backend.patchDocument(`testCommunities/${communityId}`, {
+  await params.store.patchDocument(`testCommunities/${communityId}`, {
     lockOwnerId: runId,
     lockExpiresAtMs: nowMs + LEASE_TTL_MS,
-    updatedAt: fsTimestamp(nowMs),
+    updatedAt: communityTimestamp(nowMs),
   });
 
   const actionSummary: string[] = [];
@@ -665,7 +667,7 @@ export async function runScheduledActivityTick(params: {
   let messagesDelta = 0;
 
   try {
-    const accountDocs = await params.backend.runQuery({
+    const accountDocs = await params.store.runQuery({
       collectionId: "testCommunityAccounts",
       filters: [
         { field: "testCommunityId", op: "EQUAL", value: communityId },
@@ -700,7 +702,7 @@ export async function runScheduledActivityTick(params: {
     const desiredActions = Math.min(Math.max(params.maxActions ?? 6, 1), 10);
 
     // Fetch existing test feedPosts and stories to react to (single-field filter avoids composite index requirement)
-    const existingPosts = (await params.backend.runQuery({
+    const existingPosts = (await params.store.runQuery({
       collectionId: "feedPosts",
       filters: [{ field: "testCommunityId", op: "EQUAL", value: communityId }],
       limit: 40,
@@ -709,7 +711,7 @@ export async function runScheduledActivityTick(params: {
       const tb = Date.parse(str(b.data.createdAt, "")) || 0;
       return tb - ta;
     });
-    const existingStories = await params.backend.runQuery({
+    const existingStories = await params.store.runQuery({
       collectionId: "stories",
       filters: [{ field: "testCommunityId", op: "EQUAL", value: communityId }],
       limit: 40,
@@ -755,7 +757,7 @@ export async function runScheduledActivityTick(params: {
           const caption = renderTemplate(pickRandom(POST_CAPTION_TEMPLATES), {
             interest: (actor.interests[0] || actor.category || "travel").toLowerCase(),
           });
-          const ts = fsTimestamp(nowMs + step);
+          const ts = communityTimestamp(nowMs + step);
           const postDoc: Record<string, unknown> = {
             userId: actor.uid,
             authorName: actor.displayName,
@@ -778,7 +780,7 @@ export async function runScheduledActivityTick(params: {
             testCommunityId: communityId,
             createdAt: ts,
           };
-          await params.backend.commitWrites([
+          await params.store.commitWrites([
             { type: "set", path: `feedPosts/${postId}`, data: postDoc },
             {
               type: "set",
@@ -800,7 +802,7 @@ export async function runScheduledActivityTick(params: {
           existingPosts.unshift({ id: postId, path: `feedPosts/${postId}`, data: postDoc });
           postsDelta++;
           actor.postsCount++;
-          await incrementAccountCounters(params.backend, actor, todayKey, nowMs, { postsCount: actor.postsCount });
+          await incrementAccountCounters(params.store, actor, todayKey, nowMs, { postsCount: actor.postsCount });
           actionSummary.push(`${actor.displayName} published a feed photo`);
         } else if (actionType === "STORY") {
           const storyId = randomShortId(`tstory_${actor.uid}`);
@@ -832,13 +834,13 @@ export async function runScheduledActivityTick(params: {
             mediaDurationSec: 0,
             chunkCount: 0,
             viewerUids: [],
-            expiresAt: fsTimestamp(expiresAtMs),
+            expiresAt: communityTimestamp(expiresAtMs),
             expiresAtMs,
             isTestAccount: true,
             testCommunityId: communityId,
-            createdAt: fsTimestamp(nowMs + step),
+            createdAt: communityTimestamp(nowMs + step),
           };
-          await params.backend.commitWrites([
+          await params.store.commitWrites([
             { type: "set", path: `stories/${storyId}`, data: storyDoc },
             {
               type: "set",
@@ -860,28 +862,28 @@ export async function runScheduledActivityTick(params: {
           existingStories.unshift({ id: storyId, path: `stories/${storyId}`, data: storyDoc });
           storiesDelta++;
           actor.storiesCount++;
-          await incrementAccountCounters(params.backend, actor, todayKey, nowMs, { storiesCount: actor.storiesCount });
+          await incrementAccountCounters(params.store, actor, todayKey, nowMs, { storiesCount: actor.storiesCount });
           actionSummary.push(`${actor.displayName} shared a 24h story`);
         } else if (actionType === "FOLLOW") {
           const followId = `${actor.uid}_${target.uid}`;
-          const existingFollow = await params.backend.getDocument(`follows/${followId}`);
+          const existingFollow = await params.store.getDocument(`follows/${followId}`);
           if (existingFollow) {
-            await params.backend.deleteDocument(`follows/${followId}`);
+            await params.store.deleteDocument(`follows/${followId}`);
             followsDelta = Math.max(-1, followsDelta - 1);
             actionSummary.push(`${actor.displayName} unfollowed ${target.displayName}`);
           } else {
-            await params.backend.setDocument(`follows/${followId}`, {
+            await params.store.setDocument(`follows/${followId}`, {
               followerUid: actor.uid,
               followingUid: target.uid,
               followerName: actor.displayName,
               followerPhoto: actor.avatarUrl,
               isTestAccount: true,
               testCommunityId: communityId,
-              createdAt: fsTimestamp(nowMs + step),
+              createdAt: communityTimestamp(nowMs + step),
             });
             followsDelta++;
             actor.followsCount++;
-            await incrementAccountCounters(params.backend, actor, todayKey, nowMs, { followsCount: actor.followsCount });
+            await incrementAccountCounters(params.store, actor, todayKey, nowMs, { followsCount: actor.followsCount });
             actionSummary.push(`${actor.displayName} followed ${target.displayName}`);
           }
         } else if (actionType === "LIKE_POST" && existingPosts.length > 0) {
@@ -895,21 +897,21 @@ export async function runScheduledActivityTick(params: {
             : [];
           if (!liked.includes(actor.uid)) {
             const nextLiked = [...liked, actor.uid];
-            await params.backend.patchDocument(post.path, { likedByUids: nextLiked });
+            await params.store.patchDocument(post.path, { likedByUids: nextLiked });
             post.data.likedByUids = nextLiked;
             likesDelta++;
             actor.likesCount++;
-            await incrementAccountCounters(params.backend, actor, todayKey, nowMs, { likesCount: actor.likesCount });
+            await incrementAccountCounters(params.store, actor, todayKey, nowMs, { likesCount: actor.likesCount });
             actionSummary.push(`${actor.displayName} liked ${str(post.data.authorName)}'s post`);
           } else {
             const nextLiked = liked.filter((id) => id !== actor.uid);
-            await params.backend.patchDocument(post.path, { likedByUids: nextLiked });
+            await params.store.patchDocument(post.path, { likedByUids: nextLiked });
             post.data.likedByUids = nextLiked;
             actionSummary.push(`${actor.displayName} unliked ${str(post.data.authorName)}'s post`);
           }
         } else if (actionType === "COMMENT" && existingPosts.length > 0) {
           const post = pickRandom(existingPosts);
-          const existingComments = await params.backend.listCollection(`${post.path}/comments`, 25);
+          const existingComments = await params.store.listCollection(`${post.path}/comments`, 25);
           const parentComment = existingComments.length > 0 && step % 2 === 1
             ? pickRandom(existingComments.filter((c) => str(c.data.userId) !== actor.uid)) ?? existingComments[0]
             : null;
@@ -930,7 +932,7 @@ export async function runScheduledActivityTick(params: {
             authorPhoto: actor.avatarUrl,
             text: commentText,
             likedByUids: [],
-            createdAt: fsTimestamp(nowMs + step),
+            createdAt: communityTimestamp(nowMs + step),
           };
           if (parentComment) {
             commentDoc.replyToCommentId = parentComment.id;
@@ -939,8 +941,8 @@ export async function runScheduledActivityTick(params: {
           }
 
           const nextCount = num(post.data.commentCount, existingComments.length) + 1;
-          await params.backend.setDocument(`${post.path}/comments/${commentId}`, commentDoc);
-          await params.backend.patchDocument(post.path, { commentCount: nextCount });
+          await params.store.setDocument(`${post.path}/comments/${commentId}`, commentDoc);
+          await params.store.patchDocument(post.path, { commentCount: nextCount });
           post.data.commentCount = nextCount;
 
           // Also like an existing comment if present so comment-likes are populated
@@ -949,7 +951,7 @@ export async function runScheduledActivityTick(params: {
               ? parentComment.data.likedByUids.filter((x): x is string => typeof x === "string")
               : [];
             if (!existingLikes.includes(actor.uid)) {
-              await params.backend.patchDocument(parentComment.path, {
+              await params.store.patchDocument(parentComment.path, {
                 likedByUids: [...existingLikes, actor.uid],
               });
             }
@@ -958,7 +960,7 @@ export async function runScheduledActivityTick(params: {
             commentsDelta++;
           }
           actor.commentsCount++;
-          await incrementAccountCounters(params.backend, actor, todayKey, nowMs, { commentsCount: actor.commentsCount });
+          await incrementAccountCounters(params.store, actor, todayKey, nowMs, { commentsCount: actor.commentsCount });
           actionSummary.push(
             isReply
               ? `${actor.displayName} replied to ${str(parentComment?.data.authorName)}'s comment`
@@ -972,7 +974,7 @@ export async function runScheduledActivityTick(params: {
             : [];
           if (str(story.data.userId) !== actor.uid && !viewers.includes(actor.uid)) {
             const nextViewers = [...viewers, actor.uid];
-            await params.backend.patchDocument(story.path, { viewerUids: nextViewers });
+            await params.store.patchDocument(story.path, { viewerUids: nextViewers });
             story.data.viewerUids = nextViewers;
             actionSummary.push(`${actor.displayName} viewed ${str(story.data.authorName)}'s story`);
           } else {
@@ -981,16 +983,16 @@ export async function runScheduledActivityTick(params: {
         } else if (actionType === "DM") {
           const sortedPair = actor.uid < target.uid ? [actor.uid, target.uid] : [target.uid, actor.uid];
           const matchId = `${sortedPair[0]}_${sortedPair[1]}`;
-          const existingMatch = await params.backend.getDocument(`matches/${matchId}`);
+          const existingMatch = await params.store.getDocument(`matches/${matchId}`);
           const msgText = renderTemplate(pickRandom(DM_MESSAGE_TEMPLATES), {
             recipient: target.displayName.split(" ")[0],
             sharedInterest: (actor.interests[0] || actor.category || "travel").toLowerCase(),
           });
-          const ts = fsTimestamp(nowMs + step);
+          const ts = communityTimestamp(nowMs + step);
           const messageId = randomShortId(`tmsg_${actor.uid}`);
           if (!existingMatch) {
             conversationsDelta++;
-            await params.backend.setDocument(`matches/${matchId}`, {
+            await params.store.setDocument(`matches/${matchId}`, {
               participantUids: sortedPair,
               createdBy: actor.uid,
               conversationType: "DIRECT",
@@ -1004,7 +1006,7 @@ export async function runScheduledActivityTick(params: {
               updatedAt: ts,
             });
           } else {
-            await params.backend.patchDocument(`matches/${matchId}`, {
+            await params.store.patchDocument(`matches/${matchId}`, {
               lastMessageText: msgText,
               lastMessageSenderId: actor.uid,
               lastMessageAt: ts,
@@ -1012,7 +1014,7 @@ export async function runScheduledActivityTick(params: {
               updatedAt: ts,
             });
           }
-          await params.backend.setDocument(`matches/${matchId}/messages/${messageId}`, {
+          await params.store.setDocument(`matches/${matchId}/messages/${messageId}`, {
             matchId,
             senderId: actor.uid,
             participantUids: sortedPair,
@@ -1025,11 +1027,11 @@ export async function runScheduledActivityTick(params: {
           });
           messagesDelta++;
           actor.messagesCount++;
-          await incrementAccountCounters(params.backend, actor, todayKey, nowMs, { messagesCount: actor.messagesCount });
+          await incrementAccountCounters(params.store, actor, todayKey, nowMs, { messagesCount: actor.messagesCount });
           actionSummary.push(`${actor.displayName} messaged ${target.displayName}`);
         }
 
-        await params.backend.setDocument(`testActivityLogs/${logId}`, {
+        await params.store.setDocument(`testActivityLogs/${logId}`, {
           logId,
           runId,
           testCommunityId: communityId,
@@ -1047,7 +1049,7 @@ export async function runScheduledActivityTick(params: {
         actionsFailed++;
         const errMsg = actionErr instanceof Error ? actionErr.message : String(actionErr);
         errors.push(`${actionType} (${actor.uid}): ${errMsg}`);
-        await params.backend.setDocument(`testActivityLogs/${logId}`, {
+        await params.store.setDocument(`testActivityLogs/${logId}`, {
           logId,
           runId,
           testCommunityId: communityId,
@@ -1063,7 +1065,7 @@ export async function runScheduledActivityTick(params: {
       }
     }
 
-    await params.backend.patchDocument(`testCommunities/${communityId}`, {
+    await params.store.patchDocument(`testCommunities/${communityId}`, {
       activeAccountsCount: accounts.length,
       totalPostsCount: Math.max(0, summary.totalPostsCount + postsDelta),
       totalStoriesCount: Math.max(0, summary.totalStoriesCount + storiesDelta),
@@ -1076,7 +1078,7 @@ export async function runScheduledActivityTick(params: {
       totalErrorsCount: Math.max(0, summary.totalErrorsCount + actionsFailed),
       lastActivityAtMs: nowMs,
       lastRunId: runId,
-      updatedAt: fsTimestamp(nowMs),
+      updatedAt: communityTimestamp(nowMs),
     });
 
     return {
@@ -1090,35 +1092,35 @@ export async function runScheduledActivityTick(params: {
       errors,
     };
   } finally {
-    await params.backend.patchDocument(`testCommunities/${communityId}`, {
+    await params.store.patchDocument(`testCommunities/${communityId}`, {
       lockOwnerId: "",
       lockExpiresAtMs: 0,
-      updatedAt: fsTimestamp(Date.now()),
+      updatedAt: communityTimestamp(Date.now()),
     }).catch(() => undefined);
   }
 }
 
 async function incrementAccountCounters(
-  backend: FirebaseAdminBackend,
+  store: TestCommunityStore,
   actor: TestAccountRecord,
   todayKey: string,
   nowMs: number,
   extra: Record<string, number>
 ): Promise<void> {
-  const existing = await backend.getDocument(`testCommunityAccounts/${actor.uid}`);
+  const existing = await store.getDocument(`testCommunityAccounts/${actor.uid}`);
   const prevDate = str(existing?.data.dailyActionDate);
   const prevDaily = prevDate === todayKey ? num(existing?.data.dailyActionsCount, 0) : 0;
-  await backend.patchDocument(`testCommunityAccounts/${actor.uid}`, {
+  await store.patchDocument(`testCommunityAccounts/${actor.uid}`, {
     dailyActionDate: todayKey,
     dailyActionsCount: prevDaily + 1,
     lastActiveAtMs: nowMs,
-    updatedAt: fsTimestamp(nowMs),
+    updatedAt: communityTimestamp(nowMs),
     ...extra,
   });
 }
 
 export async function getTestCommunityOverview(
-  backend: FirebaseAdminBackend,
+  store: TestCommunityStore,
   communityId: string = DEFAULT_TEST_COMMUNITY_ID
 ): Promise<{
   summary: TestCommunitySummary;
@@ -1126,18 +1128,18 @@ export async function getTestCommunityOverview(
   recentLogs: Array<Record<string, unknown>>;
   recentDeletionJobs: Array<Record<string, unknown>>;
 }> {
-  const summary = await getOrInitCommunitySummary(backend, communityId);
+  const summary = await getOrInitCommunitySummary(store, communityId);
   const [accountDocs, logDocs, jobDocs] = await Promise.all([
-    backend.runQuery({
+    store.runQuery({
       collectionId: "testCommunityAccounts",
       filters: [{ field: "testCommunityId", op: "EQUAL", value: communityId }],
     }),
-    backend.runQuery({
+    store.runQuery({
       collectionId: "testActivityLogs",
       filters: [{ field: "testCommunityId", op: "EQUAL", value: communityId }],
       limit: 80,
     }),
-    backend.runQuery({
+    store.runQuery({
       collectionId: "testDeletionJobs",
       filters: [{ field: "testCommunityId", op: "EQUAL", value: communityId }],
       limit: 20,

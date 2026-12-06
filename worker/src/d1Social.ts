@@ -1,7 +1,6 @@
 import {
   asCleanString,
   asOptionalInt,
-  isAdminEmail,
   jsonOk,
   parseJsonStringArray,
   parseProfileRow,
@@ -11,6 +10,7 @@ import {
   validateR2StoragePathOwnedOrEmpty,
   validateSafeMediaUrlOrEmpty,
 } from "./d1Utils.ts";
+import { ADMIN_ROLES, isAdminUser } from "./adminRoles.ts";
 import { HttpError } from "./types.ts";
 import type { Env, VerifiedFirebaseUser } from "./types.ts";
 
@@ -26,7 +26,6 @@ export async function handleSocialTrustAndCoinsRoutes(
 ): Promise<Response | null> {
   const db = requireDb(env);
   const url = new URL(request.url);
-  const isAdmin = isAdminEmail(user.email, env);
 
   // 19. Notifications & Activity Dismissal
   if (path === "/api/v1/notifications" && method === "GET") {
@@ -220,7 +219,7 @@ export async function handleSocialTrustAndCoinsRoutes(
     const planId = asCleanString(body.planId, 40) || "standard_blue";
     const planTitle = asCleanString(body.planTitle, 80) || "Verified Member";
     const tier = asCleanString(body.tier, 40) || "BLUE_VERIFIED";
-    const autoApprove = isAdmin;
+    const autoApprove = await isAdminUser(env, user);
     const status = autoApprove ? "VERIFIED" : "IN_PROGRESS";
 
     const stmts = [
@@ -404,8 +403,91 @@ export async function handleSocialTrustAndCoinsRoutes(
 
   // Admin moderation D1 endpoints: /api/v1/admin/*
   if (path.startsWith("/api/v1/admin/")) {
-    if (!isAdmin) {
+    if (!(await isAdminUser(env, user))) {
       throw new HttpError(403, "FORBIDDEN", "Administrator access required.");
+    }
+
+    // Admin role management (D1 admin_users): port, change or revoke grants without SQL.
+    if (path === "/api/v1/admin/roles" && (method === "POST" || method === "PUT")) {
+      const body = await readJsonObject(request);
+      const uidRaw = asCleanString(body.uid, 160).trim();
+      const emailRaw = asCleanString(body.email, 320).trim().toLowerCase();
+      const roleRaw = (asCleanString(body.role, 24).trim() || "MODERATOR").toUpperCase();
+
+      if (!uidRaw && !emailRaw) {
+        throw new HttpError(400, "INVALID_REQUEST", "Provide a target uid or email.");
+      }
+      if (uidRaw && !/^[A-Za-z0-9._:@-]{1,160}$/.test(uidRaw)) {
+        throw new HttpError(400, "INVALID_UID", "Invalid target uid.");
+      }
+      if (emailRaw && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(emailRaw)) {
+        throw new HttpError(400, "INVALID_EMAIL", "Invalid target email.");
+      }
+      if (!ADMIN_ROLES.has(roleRaw)) {
+        throw new HttpError(400, "INVALID_ROLE", "Role must be ADMIN or MODERATOR.");
+      }
+
+      let targetUid = uidRaw;
+      if (!targetUid) {
+        const existing = await db
+          .prepare(`SELECT uid FROM admin_users WHERE email = ? LIMIT 1`)
+          .bind(emailRaw)
+          .first<{ uid: string }>();
+        targetUid = existing?.uid ?? `email:${emailRaw}`;
+      }
+
+      await db
+        .prepare(
+          `INSERT INTO admin_users (uid, email, role, created_at_ms, updated_at_ms)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(uid) DO UPDATE SET
+             email = CASE WHEN excluded.email <> '' THEN excluded.email ELSE admin_users.email END,
+             role = excluded.role,
+             updated_at_ms = excluded.updated_at_ms`
+        )
+        .bind(targetUid, emailRaw, roleRaw, nowMs, nowMs)
+        .run();
+
+      await db
+        .prepare(
+          `INSERT INTO admin_activity_log (id, admin_uid, admin_email, action, target_uid, reason, created_at_ms)
+           VALUES (?, ?, ?, 'GRANT_ADMIN_ROLE', ?, ?, ?)`
+        )
+        .bind(`log_${crypto.randomUUID()}`, user.uid, user.email ?? "", targetUid, roleRaw, nowMs)
+        .run();
+
+      return jsonOk({ ok: true, admin: { uid: targetUid, email: emailRaw, role: roleRaw } });
+    }
+
+    if (path === "/api/v1/admin/roles" && method === "DELETE") {
+      const body = await readJsonObject(request).catch(() => ({} as Record<string, unknown>));
+      const uidRaw =
+        asCleanString(body.uid, 160).trim() || asCleanString(url.searchParams.get("uid"), 160).trim();
+      const emailRaw = (
+        asCleanString(body.email, 320).trim() || asCleanString(url.searchParams.get("email"), 320).trim()
+      ).toLowerCase();
+      if (!uidRaw && !emailRaw) {
+        throw new HttpError(400, "INVALID_REQUEST", "Provide a target uid or email.");
+      }
+
+      const stmt =
+        uidRaw && emailRaw
+          ? db.prepare(`DELETE FROM admin_users WHERE uid = ? OR email = ?`).bind(uidRaw, emailRaw)
+          : uidRaw
+            ? db.prepare(`DELETE FROM admin_users WHERE uid = ?`).bind(uidRaw)
+            : db.prepare(`DELETE FROM admin_users WHERE email = ?`).bind(emailRaw);
+      const deleted = await stmt.run();
+      const revoked = Number(deleted.meta?.changes ?? 0);
+
+      await db
+        .prepare(
+          `INSERT INTO admin_activity_log (id, admin_uid, admin_email, action, target_uid, reason, created_at_ms)
+           VALUES (?, ?, ?, 'REVOKE_ADMIN_ROLE', ?, ?, ?)`
+        )
+        .bind(`log_${crypto.randomUUID()}`, user.uid, user.email ?? "", uidRaw || emailRaw, `${revoked} row(s)`, nowMs)
+        .run();
+
+      return jsonOk({ ok: true, revoked });
     }
 
     if (path === "/api/v1/admin/overview" && method === "GET") {

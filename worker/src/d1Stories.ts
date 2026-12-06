@@ -2,7 +2,6 @@ import {
   asCleanString,
   asOptionalInt,
   getBlockedUidSet,
-  isAdminEmail,
   jsonOk,
   parseJsonStringArray,
   readJsonObject,
@@ -11,6 +10,7 @@ import {
   validateR2StoragePathOwnedOrEmpty,
   validateSafeMediaUrlOrEmpty,
 } from "./d1Utils.ts";
+import { isAdminUser } from "./adminRoles.ts";
 import { HttpError } from "./types.ts";
 import type { Env, VerifiedFirebaseUser } from "./types.ts";
 
@@ -60,7 +60,6 @@ export async function handleStoryRoutes(
   nowMs: number
 ): Promise<Response | null> {
   const db = requireDb(env);
-  const isAdmin = isAdminEmail(user.email, env);
 
   // Active stories list (not expired)
   if (path === "/api/v1/stories" && method === "GET") {
@@ -210,7 +209,7 @@ export async function handleStoryRoutes(
     if (!sub && method === "DELETE") {
       const existing = await db.prepare(`SELECT user_id FROM stories WHERE id = ? LIMIT 1`).bind(storyId).first<{ user_id: string }>();
       if (!existing) throw new HttpError(404, "NOT_FOUND", "Story not found.");
-      if (existing.user_id !== user.uid && !isAdmin) {
+      if (existing.user_id !== user.uid && !(await isAdminUser(env, user))) {
         throw new HttpError(403, "FORBIDDEN", "Only the story author or a moderator can delete this story.");
       }
       await db.batch([
@@ -318,7 +317,7 @@ export async function handleStoryRoutes(
           .bind(commentId, storyId)
           .first<{ user_id: string }>();
         if (!cRow) throw new HttpError(404, "NOT_FOUND", "Story comment not found.");
-        if (cRow.user_id !== user.uid && !isAdmin) {
+        if (cRow.user_id !== user.uid && !(await isAdminUser(env, user))) {
           throw new HttpError(403, "FORBIDDEN", "Only the author or a moderator can delete this story comment.");
         }
         await db.prepare(`DELETE FROM story_comments WHERE id = ?`).bind(commentId).run();

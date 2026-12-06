@@ -4,7 +4,10 @@ import {
   uploadPublicMediaToCloudinary,
 } from "./cloudinary.ts";
 import { HttpFirebaseAdminBackend, verifyAdminRequest } from "./firebaseAdmin.ts";
-import type { FirebaseAdminBackend } from "./firebaseAdmin.ts";
+import type { FirebaseAuthAdminBackend } from "./firebaseAdmin.ts";
+import { D1TestCommunityStore } from "./testCommunityStore.ts";
+import type { TestCommunityStore } from "./testCommunityStore.ts";
+import { requireDb } from "./d1Utils.ts";
 import { extractBearerToken, verifyFirebaseIdToken } from "./firebaseAuth.ts";
 import { createSignedPrivateMediaUrl, verifySignedPrivateMediaParams } from "./signing.ts";
 import { DEFAULT_TEST_COMMUNITY_ID } from "./testCommunityData.ts";
@@ -49,7 +52,8 @@ export interface WorkerRuntimeDeps {
   overrideKeyByKid?: (kid: string) => Promise<CryptoKey | null>;
   nowSec?: () => number;
   nowMs?: () => number;
-  adminBackend?: FirebaseAdminBackend;
+  adminBackend?: FirebaseAuthAdminBackend;
+  testCommunityStore?: TestCommunityStore;
 }
 
 const PRIVATE_FALLBACK_PREFIX = "private/";
@@ -590,7 +594,7 @@ async function handleDelete(
   return jsonResponse({ ok: true, deleted: true, objectKey });
 }
 
-function resolveAdminBackend(env: Env, deps: WorkerRuntimeDeps): FirebaseAdminBackend {
+function resolveAdminBackend(env: Env, deps: WorkerRuntimeDeps): FirebaseAuthAdminBackend {
   return (
     deps.adminBackend ??
     new HttpFirebaseAdminBackend(env, {
@@ -598,6 +602,10 @@ function resolveAdminBackend(env: Env, deps: WorkerRuntimeDeps): FirebaseAdminBa
       nowSec: deps.nowSec,
     })
   );
+}
+
+function resolveTestCommunityStore(env: Env, deps: WorkerRuntimeDeps): TestCommunityStore {
+  return deps.testCommunityStore ?? new D1TestCommunityStore(requireDb(env));
 }
 
 function resolveWorkerOrigin(request: Request, env: Env): string {
@@ -678,21 +686,21 @@ export async function handleRequest(
     }
 
     if (path.startsWith("/admin/feed/refresh")) {
-      const backend = resolveAdminBackend(env, deps);
-      await verifyAdminRequest(request, env, backend, deps);
-      await refreshFeedSnapshots(env, backend);
+      await verifyAdminRequest(request, env, deps);
+      await refreshFeedSnapshots(env);
       return jsonResponse({ ok: true, message: "Feed snapshots refreshed in KV" });
     }
 
     if (path.startsWith("/admin/test-community/")) {
-      const backend = resolveAdminBackend(env, deps);
-      await verifyAdminRequest(request, env, backend, deps);
+      const authAdmin = resolveAdminBackend(env, deps);
+      const store = resolveTestCommunityStore(env, deps);
+      await verifyAdminRequest(request, env, deps);
       const workerOrigin = resolveWorkerOrigin(request, env);
       const nowMs = deps.nowMs?.() ?? Date.now();
 
       if (method === "GET" && path === "/admin/test-community/overview") {
         const communityId = url.searchParams.get("communityId")?.trim() || DEFAULT_TEST_COMMUNITY_ID;
-        const overview = await getTestCommunityOverview(backend, communityId);
+        const overview = await getTestCommunityOverview(store, communityId);
         return jsonResponse({ ok: true, ...overview });
       }
 
@@ -703,7 +711,8 @@ export async function handleRequest(
         };
         const result = await generateTestCommunity({
           env,
-          backend,
+          store,
+          authAdmin,
           workerOrigin,
           communityId: body?.communityId,
           seedInitialActivity: body?.seedInitialActivity,
@@ -723,21 +732,21 @@ export async function handleRequest(
         const communityId = body?.communityId?.trim() || DEFAULT_TEST_COMMUNITY_ID;
 
         if (action === "PAUSE") {
-          const summary = await setTestCommunityStatus(backend, communityId, "PAUSED", nowMs);
+          const summary = await setTestCommunityStatus(store, communityId, "PAUSED", nowMs);
           return jsonResponse({ ok: true, action, summary });
         }
         if (action === "RESUME") {
-          const summary = await setTestCommunityStatus(backend, communityId, "ACTIVE", nowMs);
+          const summary = await setTestCommunityStatus(store, communityId, "ACTIVE", nowMs);
           return jsonResponse({ ok: true, action, summary });
         }
         if (action === "STOP") {
-          const summary = await setTestCommunityStatus(backend, communityId, "STOPPED", nowMs);
+          const summary = await setTestCommunityStatus(store, communityId, "STOPPED", nowMs);
           return jsonResponse({ ok: true, action, summary });
         }
         if (action === "TICK") {
           const tick = await runScheduledActivityTick({
             env,
-            backend,
+            store,
             workerOrigin,
             communityId,
             forceManual: true,
@@ -760,7 +769,8 @@ export async function handleRequest(
           : [];
         const report = await deleteSelectedTestAccounts({
           env,
-          backend,
+          store,
+          authAdmin,
           communityId: body?.communityId,
           targetUids: uids,
           fetcher: deps.fetcher,
@@ -777,7 +787,8 @@ export async function handleRequest(
         } | null;
         const report = await deleteTestCommunity({
           env,
-          backend,
+          store,
+          authAdmin,
           communityId: body?.communityId,
           confirmationText: body?.confirmation ?? "",
           resumeJobId: body?.resumeJobId,
@@ -810,11 +821,15 @@ export async function handleScheduled(
   if (!deps.adminBackend && !isServiceAccountConfigured(env)) {
     return;
   }
-  const backend = resolveAdminBackend(env, deps);
+  if (!deps.testCommunityStore && !env.DB) {
+    return;
+  }
+  const authAdmin = resolveAdminBackend(env, deps);
+  const store = resolveTestCommunityStore(env, deps);
   const workerOrigin = env.PUBLIC_WORKER_URL?.trim().replace(/\/+$/, "") || "https://kindred-media-api.davidelvisaghamomwan.workers.dev";
   await runScheduledActivityTick({
     env,
-    backend,
+    store,
     workerOrigin,
     communityId: DEFAULT_TEST_COMMUNITY_ID,
     forceManual: false,
@@ -822,7 +837,7 @@ export async function handleScheduled(
     fetcher: deps.fetcher,
     nowMs: deps.nowMs?.() ?? Date.now(),
   });
-  await refreshFeedSnapshots(env, backend).catch(() => undefined);
+  await refreshFeedSnapshots(env).catch(() => undefined);
 }
 
 export default {

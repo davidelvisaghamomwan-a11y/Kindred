@@ -62,9 +62,17 @@ jobs:
             "https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID_TRIMMED}/workers/services/kindred-media-api")"
           echo "Cloudflare service access HTTP check: ${STATUS_CODE}"
           if [ "$STATUS_CODE" = "401" ] || [ "$STATUS_CODE" = "403" ]; then
-            echo "::error::Cloudflare API returned HTTP ${STATUS_CODE} for Worker service kindred-media-api. Ensure CLOUDFLARE_API_TOKEN has Account -> Workers Scripts: Edit (and Account Settings: Read, Workers R2 Storage: Edit) scoped to this account (not restricted to a mismatched service), and verify CLOUDFLARE_ACCOUNT_ID matches the account owning kindred-media-api."
+            echo "::error::Cloudflare API returned HTTP ${STATUS_CODE} for Worker service kindred-media-api. Ensure CLOUDFLARE_API_TOKEN has Account -> Workers Scripts: Edit (and Account Settings: Read, Workers R2 Storage: Edit, D1: Edit for migrations) scoped to this account (not restricted to a mismatched service), and verify CLOUDFLARE_ACCOUNT_ID matches the account owning kindred-media-api."
             exit 1
           fi
+
+      # Runs before the deploy so the new test_community_documents table exists
+      # before the Worker code that reads it goes live. Requires D1: Edit on the token.
+      - name: Apply pending D1 migrations
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler d1 migrations apply DB --remote -y
 
       - name: Deploy Worker preserving Cloudflare variables and secrets
         env:

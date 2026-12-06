@@ -5,7 +5,6 @@ import {
   clampLimit,
   clampOffset,
   getBlockedUidSet,
-  isAdminEmail,
   jsonOk,
   parseJsonStringArray,
   readJsonObject,
@@ -14,6 +13,7 @@ import {
   validateR2StoragePathOwnedOrEmpty,
   validateSafeMediaUrlOrEmpty,
 } from "./d1Utils.ts";
+import { isAdminUser } from "./adminRoles.ts";
 import { HttpError } from "./types.ts";
 import type { Env, VerifiedFirebaseUser } from "./types.ts";
 
@@ -112,7 +112,6 @@ export async function handlePostsAndReelsRoutes(
 ): Promise<Response | null> {
   const db = requireDb(env);
   const url = new URL(request.url);
-  const isAdmin = isAdminEmail(user.email, env);
 
   // 6. Feed Posts
   if (path === "/api/v1/posts" && method === "GET") {
@@ -245,7 +244,7 @@ export async function handlePostsAndReelsRoutes(
     if (!sub && method === "DELETE") {
       const existing = await db.prepare(`SELECT user_id FROM feed_posts WHERE id = ? LIMIT 1`).bind(postId).first<{ user_id: string }>();
       if (!existing) throw new HttpError(404, "NOT_FOUND", "Post not found.");
-      if (existing.user_id !== user.uid && !isAdmin) {
+      if (existing.user_id !== user.uid && !(await isAdminUser(env, user))) {
         throw new HttpError(403, "FORBIDDEN", "Only the post author or a moderator can delete this post.");
       }
       await db.batch([
@@ -353,7 +352,7 @@ export async function handlePostsAndReelsRoutes(
           .bind(commentId, postId)
           .first<{ user_id: string }>();
         if (!cRow) throw new HttpError(404, "NOT_FOUND", "Comment not found.");
-        if (cRow.user_id !== user.uid && !isAdmin) {
+        if (cRow.user_id !== user.uid && !(await isAdminUser(env, user))) {
           throw new HttpError(403, "FORBIDDEN", "Only the comment author or a moderator can delete this comment.");
         }
         await db.batch([
@@ -471,7 +470,7 @@ export async function handlePostsAndReelsRoutes(
     if (!sub && method === "DELETE") {
       const existing = await db.prepare(`SELECT user_id FROM video_reels WHERE id = ? LIMIT 1`).bind(reelId).first<{ user_id: string }>();
       if (!existing) throw new HttpError(404, "NOT_FOUND", "Reel not found.");
-      if (existing.user_id !== user.uid && !isAdmin) {
+      if (existing.user_id !== user.uid && !(await isAdminUser(env, user))) {
         throw new HttpError(403, "FORBIDDEN", "Only the reel author or a moderator can delete this reel.");
       }
       await db.batch([
@@ -577,7 +576,7 @@ export async function handlePostsAndReelsRoutes(
           .bind(commentId, reelId)
           .first<{ user_id: string }>();
         if (!cRow) throw new HttpError(404, "NOT_FOUND", "Comment not found.");
-        if (cRow.user_id !== user.uid && !isAdmin) {
+        if (cRow.user_id !== user.uid && !(await isAdminUser(env, user))) {
           throw new HttpError(403, "FORBIDDEN", "Only the comment author or a moderator can delete this comment.");
         }
         await db.batch([
@@ -654,7 +653,7 @@ export async function handlePostsAndReelsRoutes(
     const videoId = requireValidId(decodeURIComponent(path.slice("/api/v1/profile-videos/".length)), "videoId");
     const existing = await db.prepare(`SELECT user_id FROM profile_videos WHERE id = ? LIMIT 1`).bind(videoId).first<{ user_id: string }>();
     if (!existing) throw new HttpError(404, "NOT_FOUND", "Profile video not found.");
-    if (existing.user_id !== user.uid && !isAdmin) {
+    if (existing.user_id !== user.uid && !(await isAdminUser(env, user))) {
       throw new HttpError(403, "FORBIDDEN", "Only the owner or a moderator can delete this video.");
     }
     await db.prepare(`DELETE FROM profile_videos WHERE id = ?`).bind(videoId).run();

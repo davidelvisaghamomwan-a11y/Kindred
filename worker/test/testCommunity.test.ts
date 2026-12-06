@@ -13,12 +13,11 @@ import {
 import type {
   AuthUserRecord,
   CreateAuthUserInput,
-  FirebaseAdminBackend,
-  FirestoreDocument,
-  FirestoreValue,
-  FirestoreWriteOp,
-  StructuredQuerySpec,
+  FirebaseAuthAdminBackend,
 } from "../src/firebaseAdmin.ts";
+import { D1TestCommunityStore } from "../src/testCommunityStore.ts";
+import type { TestCommunityStore } from "../src/testCommunityStore.ts";
+import { SqliteD1Database } from "./d1TestHarness.ts";
 import type {
   Env,
   R2BucketLike,
@@ -79,88 +78,13 @@ class MemoryR2Bucket implements R2BucketLike {
   }
 }
 
-class MemoryFirebaseAdminBackend implements FirebaseAdminBackend {
-  readonly docs = new Map<string, Record<string, unknown>>();
+/**
+ * Firebase Auth admin double. Firestore is intentionally absent: Test Community
+ * data lives in Cloudflare D1 through D1TestCommunityStore.
+ */
+class MemoryAuthAdmin implements FirebaseAuthAdminBackend {
   readonly authUsers = new Map<string, AuthUserRecord & { password?: string }>();
   failDeleteUids = new Set<string>();
-
-  async getDocument(path: string): Promise<FirestoreDocument | null> {
-    const data = this.docs.get(path);
-    if (!data) return null;
-    const id = path.split("/").pop() ?? path;
-    return { id, path, data: structuredClone(data) };
-  }
-
-  async setDocument(path: string, data: Record<string, unknown>): Promise<void> {
-    this.docs.set(path, structuredClone(data));
-  }
-
-  async patchDocument(path: string, data: Record<string, unknown>, _fieldMask?: string[]): Promise<void> {
-    const existing = this.docs.get(path) ?? {};
-    this.docs.set(path, { ...existing, ...structuredClone(data) });
-  }
-
-  async deleteDocument(path: string): Promise<void> {
-    this.docs.delete(path);
-  }
-
-  async listCollection(collectionPath: string, pageSize = 200): Promise<FirestoreDocument[]> {
-    const prefix = `${collectionPath}/`;
-    const prefixSegments = collectionPath.split("/").length;
-    const matches: FirestoreDocument[] = [];
-    for (const [path, data] of this.docs.entries()) {
-      if (!path.startsWith(prefix)) continue;
-      const parts = path.split("/");
-      if (parts.length !== prefixSegments + 1) continue;
-      matches.push({ id: parts[parts.length - 1], path, data: structuredClone(data) });
-      if (matches.length >= pageSize) break;
-    }
-    return matches;
-  }
-
-  async runQuery(spec: StructuredQuerySpec): Promise<FirestoreDocument[]> {
-    const parentPrefix = spec.parentPath ? `${spec.parentPath}/` : "";
-    const out: FirestoreDocument[] = [];
-    for (const [path, data] of this.docs.entries()) {
-      if (parentPrefix && !path.startsWith(parentPrefix)) continue;
-      const rel = parentPrefix ? path.slice(parentPrefix.length) : path;
-      const parts = rel.split("/");
-      if (spec.allDescendants) {
-        if (parts.length < 2 || parts[parts.length - 2] !== spec.collectionId) continue;
-      } else {
-        if (parts.length !== 2 || parts[0] !== spec.collectionId) continue;
-      }
-      const doc: FirestoreDocument = {
-        id: parts[parts.length - 1],
-        path,
-        data: structuredClone(data),
-      };
-      const matchesFilters = (spec.filters ?? []).every((f) => {
-        const val = doc.data[f.field];
-        if (f.op === "EQUAL") return val === f.value;
-        if (f.op === "NOT_EQUAL") return val !== f.value;
-        if (f.op === "ARRAY_CONTAINS") return Array.isArray(val) && val.includes(f.value);
-        if (f.op === "IN") return Array.isArray(f.value) && f.value.includes(val);
-        return true;
-      });
-      if (!matchesFilters) continue;
-      out.push(doc);
-    }
-    if (spec.limit && out.length > spec.limit) {
-      return out.slice(0, spec.limit);
-    }
-    return out;
-  }
-
-  async commitWrites(ops: FirestoreWriteOp[]): Promise<void> {
-    for (const op of ops) {
-      if (op.type === "delete") {
-        this.docs.delete(op.path);
-      } else {
-        this.docs.set(op.path, structuredClone(op.data ?? {}));
-      }
-    }
-  }
 
   async createAuthUser(input: CreateAuthUserInput): Promise<AuthUserRecord> {
     const uid = input.uid ?? `auth_${this.authUsers.size + 1}`;
@@ -241,7 +165,8 @@ async function signJwt(
   privateKey: CryptoKey,
   uid: string,
   email: string,
-  nowSec = 1_760_000_000
+  nowSec = 1_760_000_000,
+  emailVerified = true
 ): Promise<string> {
   const projectId = "gen-lang-client-0075373033";
   const header = uint8ToBase64Url(
@@ -255,7 +180,7 @@ async function signJwt(
         sub: uid,
         user_id: uid,
         email,
-        email_verified: true,
+        email_verified: emailVerified,
         iat: nowSec - 60,
         auth_time: nowSec - 60,
         exp: nowSec + 3600,
@@ -274,12 +199,16 @@ function createEnvAndFetcher(publicJwk: JsonWebKey, failCloudinaryUpload = false
   const publicBucket = new MemoryR2Bucket();
   const privateBucket = new MemoryR2Bucket();
   const deletedCloudinaryKeys: string[] = [];
+  const requestedUrls: string[] = [];
+  const db = new SqliteD1Database();
+  const store = new D1TestCommunityStore(db);
+  const authAdmin = new MemoryAuthAdmin();
 
   const env: Env = {
+    DB: db,
     KINDRED_PUBLIC: publicBucket,
     KINDRED_PRIVATE: privateBucket,
     FIREBASE_PROJECT_ID: "gen-lang-client-0075373033",
-    FIRESTORE_DATABASE_ID: "ai-studio-android-kindred-f944b011-98ad-46e8-85f2-0ec16fe0da2b",
     ADMIN_EMAILS: "davidelvisaghamomwan@gmail.com",
     CLOUDINARY_CLOUD_NAME: "kindred-demo",
     CLOUDINARY_API_KEY: "1234567890",
@@ -295,6 +224,10 @@ function createEnvAndFetcher(publicJwk: JsonWebKey, failCloudinaryUpload = false
         : input instanceof URL
           ? input.toString()
           : input.url;
+    requestedUrls.push(url);
+    if (url.includes("firestore.googleapis.com")) {
+      throw new Error(`Firestore request is forbidden: ${url}`);
+    }
     if (url.includes("jwk")) {
       return new Response(JSON.stringify({ keys: [publicJwk] }), {
         status: 200,
@@ -323,7 +256,12 @@ function createEnvAndFetcher(publicJwk: JsonWebKey, failCloudinaryUpload = false
     return new Response("Not found", { status: 404 });
   };
 
-  return { env, publicBucket, fetcher, deletedCloudinaryKeys };
+  return { env, db, store, authAdmin, publicBucket, fetcher, deletedCloudinaryKeys, requestedUrls };
+}
+
+async function countStoredDocs(store: TestCommunityStore, collection: string): Promise<number> {
+  const docs = await store.listCollection(collection, 500);
+  return docs.length;
 }
 
 test("FICTIONAL_TEST_PROFILES contains 50 adult unique global accounts without location tags", () => {
@@ -351,13 +289,12 @@ test("FICTIONAL_TEST_PROFILES contains 50 adult unique global accounts without l
 test("Admin test-community endpoints reject unauthenticated, ordinary, and test accounts", async () => {
   clearJwksCacheForTests();
   const keys = await generateTestRsaKeys();
-  const { env, fetcher } = createEnvAndFetcher(keys.publicJwk);
-  const backend = new MemoryFirebaseAdminBackend();
+  const { env, store, authAdmin, fetcher } = createEnvAndFetcher(keys.publicJwk);
 
   const unauthRes = await handleRequest(
     new Request("https://worker.test/admin/test-community/overview"),
     env,
-    { adminBackend: backend, fetcher, nowSec: () => 1_760_000_000 }
+    { adminBackend: authAdmin, testCommunityStore: store, fetcher, nowSec: () => 1_760_000_000 }
   );
   assert.equal(unauthRes.status, 401);
 
@@ -367,7 +304,7 @@ test("Admin test-community endpoints reject unauthenticated, ordinary, and test 
       headers: { Authorization: `Bearer ${regularJwt}` },
     }),
     env,
-    { adminBackend: backend, fetcher, nowSec: () => 1_760_000_000 }
+    { adminBackend: authAdmin, testCommunityStore: store, fetcher, nowSec: () => 1_760_000_000 }
   );
   assert.equal(regularRes.status, 403);
 
@@ -377,7 +314,7 @@ test("Admin test-community endpoints reject unauthenticated, ordinary, and test 
       headers: { Authorization: `Bearer ${testJwt}` },
     }),
     env,
-    { adminBackend: backend, fetcher, nowSec: () => 1_760_000_000 }
+    { adminBackend: authAdmin, testCommunityStore: store, fetcher, nowSec: () => 1_760_000_000 }
   );
   assert.equal(testRes.status, 403);
 
@@ -387,16 +324,15 @@ test("Admin test-community endpoints reject unauthenticated, ordinary, and test 
       headers: { Authorization: `Bearer ${adminJwt}` },
     }),
     env,
-    { adminBackend: backend, fetcher, nowSec: () => 1_760_000_000 }
+    { adminBackend: authAdmin, testCommunityStore: store, fetcher, nowSec: () => 1_760_000_000 }
   );
   assert.equal(adminRes.status, 200);
 });
 
-test("Generate creates 50 idempotent non-verified accounts with R2+Cloudinary avatars and no stored passwords", async () => {
+test("Generate creates 50 idempotent non-verified accounts with R2+Cloudinary avatars and no stored passwords in D1", async () => {
   clearJwksCacheForTests();
   const keys = await generateTestRsaKeys();
-  const { env, publicBucket, fetcher } = createEnvAndFetcher(keys.publicJwk);
-  const backend = new MemoryFirebaseAdminBackend();
+  const { env, store, authAdmin, publicBucket, fetcher, requestedUrls } = createEnvAndFetcher(keys.publicJwk);
   const adminJwt = await signJwt(keys.privateKey, "admin_uid_1", "davidelvisaghamomwan@gmail.com");
 
   const genRes1 = await handleRequest(
@@ -409,7 +345,13 @@ test("Generate creates 50 idempotent non-verified accounts with R2+Cloudinary av
       body: JSON.stringify({ seedInitialActivity: true }),
     }),
     env,
-    { adminBackend: backend, fetcher, nowSec: () => 1_760_000_000, nowMs: () => 1_760_000_000_000 }
+    {
+      adminBackend: authAdmin,
+      testCommunityStore: store,
+      fetcher,
+      nowSec: () => 1_760_000_000,
+      nowMs: () => 1_760_000_000_000,
+    }
   );
   assert.equal(genRes1.status, 200);
   const genJson1 = (await genRes1.json()) as {
@@ -419,14 +361,17 @@ test("Generate creates 50 idempotent non-verified accounts with R2+Cloudinary av
   };
   assert.equal(genJson1.createdCount, 50);
   assert.equal(genJson1.totalAccounts, 50);
-  assert.equal(backend.authUsers.size, 50);
+  assert.equal(authAdmin.authUsers.size, 50);
   assert.ok((genJson1.seededActivity?.actionsSucceeded ?? 0) > 0);
   assert.ok(publicBucket.store.size >= 50);
+  assert.equal(await countStoredDocs(store, "publicProfiles"), 50);
+  assert.equal(await countStoredDocs(store, "testCommunityAccounts"), 50);
+  assert.equal(requestedUrls.filter((u) => u.includes("firestore.googleapis.com")).length, 0);
 
-  // Verify every created profile has isTestAccount=true, isVerified=false, verifiedTier='', no password, and no location tags in Firestore
+  // Every created profile has isTestAccount=true, isVerified=false, verifiedTier='', no password, no location tags.
   for (const profileSeed of FICTIONAL_TEST_PROFILES) {
-    const pubDoc = await backend.getDocument(`publicProfiles/${profileSeed.uid}`);
-    const privDoc = await backend.getDocument(`users/${profileSeed.uid}`);
+    const pubDoc = await store.getDocument(`publicProfiles/${profileSeed.uid}`);
+    const privDoc = await store.getDocument(`users/${profileSeed.uid}`);
     assert.ok(pubDoc);
     assert.ok(privDoc);
     assert.equal(pubDoc.data.isTestAccount, true);
@@ -440,6 +385,12 @@ test("Generate creates 50 idempotent non-verified accounts with R2+Cloudinary av
     assert.equal(pubDoc.data.pageInfo, "");
   }
 
+  // Stored rows really live in the D1 test-community table, not in a remote collection.
+  const dbRow = await env.DB!.prepare(
+    `SELECT COUNT(*) AS total FROM test_community_documents WHERE collection = 'publicProfiles'`
+  ).first<{ total: number }>();
+  assert.equal(Number(dbRow?.total ?? 0), 50);
+
   // Idempotent second run must create 0 duplicates
   const genRes2 = await handleRequest(
     new Request("https://worker.test/admin/test-community/generate", {
@@ -451,7 +402,13 @@ test("Generate creates 50 idempotent non-verified accounts with R2+Cloudinary av
       body: JSON.stringify({ seedInitialActivity: false }),
     }),
     env,
-    { adminBackend: backend, fetcher, nowSec: () => 1_760_000_000, nowMs: () => 1_760_000_060_000 }
+    {
+      adminBackend: authAdmin,
+      testCommunityStore: store,
+      fetcher,
+      nowSec: () => 1_760_000_000,
+      nowMs: () => 1_760_000_060_000,
+    }
   );
   const genJson2 = (await genRes2.json()) as { createdCount: number; existingCount: number; totalAccounts: number };
   assert.equal(genJson2.createdCount, 0);
@@ -462,8 +419,7 @@ test("Generate creates 50 idempotent non-verified accounts with R2+Cloudinary av
 test("Automation respects PAUSE/STOP/RESUME, prevents concurrent lock contention, and logs failed actions gracefully", async () => {
   clearJwksCacheForTests();
   const keys = await generateTestRsaKeys();
-  const { env, fetcher } = createEnvAndFetcher(keys.publicJwk);
-  const backend = new MemoryFirebaseAdminBackend();
+  const { env, store, authAdmin, fetcher } = createEnvAndFetcher(keys.publicJwk);
   const adminJwt = await signJwt(keys.privateKey, "admin_uid_1", "davidelvisaghamomwan@gmail.com");
 
   await handleRequest(
@@ -473,7 +429,13 @@ test("Automation respects PAUSE/STOP/RESUME, prevents concurrent lock contention
       body: JSON.stringify({ seedInitialActivity: false }),
     }),
     env,
-    { adminBackend: backend, fetcher, nowSec: () => 1_760_000_000, nowMs: () => 1_760_000_000_000 }
+    {
+      adminBackend: authAdmin,
+      testCommunityStore: store,
+      fetcher,
+      nowSec: () => 1_760_000_000,
+      nowMs: () => 1_760_000_000_000,
+    }
   );
 
   // Pause automation and verify cron does not execute actions
@@ -484,12 +446,12 @@ test("Automation respects PAUSE/STOP/RESUME, prevents concurrent lock contention
       body: JSON.stringify({ action: "PAUSE" }),
     }),
     env,
-    { adminBackend: backend, fetcher, nowSec: () => 1_760_000_000 }
+    { adminBackend: authAdmin, testCommunityStore: store, fetcher, nowSec: () => 1_760_000_000 }
   );
 
   const pausedTick = await runScheduledActivityTick({
     env,
-    backend,
+    store,
     workerOrigin: "https://kindred-media-api.davidelvisaghamomwan.workers.dev",
     forceManual: false,
     fetcher,
@@ -506,28 +468,30 @@ test("Automation respects PAUSE/STOP/RESUME, prevents concurrent lock contention
       body: JSON.stringify({ action: "RESUME" }),
     }),
     env,
-    { adminBackend: backend, fetcher, nowSec: () => 1_760_000_000 }
+    { adminBackend: authAdmin, testCommunityStore: store, fetcher, nowSec: () => 1_760_000_000 }
   );
 
   await handleScheduled({ scheduledTime: 1_760_000_100_000 }, env, undefined, {
-    adminBackend: backend,
+    adminBackend: authAdmin,
+    testCommunityStore: store,
     fetcher,
     nowMs: () => 1_760_000_100_000,
   });
   await handleScheduled({ scheduledTime: 1_760_000_200_000 }, env, undefined, {
-    adminBackend: backend,
+    adminBackend: authAdmin,
+    testCommunityStore: store,
     fetcher,
     nowMs: () => 1_760_000_200_000,
   });
 
   // Confirm lock contention rejects overlapping run while lease is active
-  await backend.patchDocument(`testCommunities/${DEFAULT_TEST_COMMUNITY_ID}`, {
+  await store.patchDocument(`testCommunities/${DEFAULT_TEST_COMMUNITY_ID}`, {
     lockOwnerId: "active_worker_1",
     lockExpiresAtMs: 1_760_000_500_000,
   });
   const lockedTick = await runScheduledActivityTick({
     env,
-    backend,
+    store,
     workerOrigin: "https://kindred-media-api.davidelvisaghamomwan.workers.dev",
     forceManual: false,
     fetcher,
@@ -537,29 +501,29 @@ test("Automation respects PAUSE/STOP/RESUME, prevents concurrent lock contention
   assert.equal(lockedTick.reason, "LOCKED_BY_ACTIVE_RUN");
 
   // Confirm summary metrics increased across social activity types
-  const summaryDoc = await backend.getDocument(`testCommunities/${DEFAULT_TEST_COMMUNITY_ID}`);
+  const summaryDoc = await store.getDocument(`testCommunities/${DEFAULT_TEST_COMMUNITY_ID}`);
   assert.ok(summaryDoc);
   assert.ok((summaryDoc.data.totalFollowsCount as number) >= 1);
   assert.ok((summaryDoc.data.totalPostsCount as number) >= 1);
 });
 
-test("Deletion requires exact confirmation, protects genuine users, removes R2/Cloudinary/Firestore/Auth, and supports resume", async () => {
+test("Deletion requires exact confirmation, protects genuine users, removes R2/Cloudinary/D1/Auth, and supports resume", async () => {
   clearJwksCacheForTests();
   const keys = await generateTestRsaKeys();
-  const { env, publicBucket, fetcher, deletedCloudinaryKeys } = createEnvAndFetcher(keys.publicJwk);
-  const backend = new MemoryFirebaseAdminBackend();
+  const { env, store, authAdmin, publicBucket, fetcher, deletedCloudinaryKeys, requestedUrls } =
+    createEnvAndFetcher(keys.publicJwk);
   const adminJwt = await signJwt(keys.privateKey, "admin_uid_1", "davidelvisaghamomwan@gmail.com");
 
   // Seed genuine user who must NEVER be deleted
-  await backend.setDocument("publicProfiles/genuine_user_1", {
+  await store.setDocument("publicProfiles/genuine_user_1", {
     userId: "genuine_user_1",
     displayName: "Genuine User",
     isTestAccount: false,
     isVerified: true,
     verifiedTier: "BLUE_MONTHLY",
   });
-  await backend.setDocument("users/genuine_user_1", { userId: "genuine_user_1", isTestAccount: false });
-  await backend.createAuthUser({
+  await store.setDocument("users/genuine_user_1", { userId: "genuine_user_1", isTestAccount: false });
+  await authAdmin.createAuthUser({
     uid: "genuine_user_1",
     email: "genuine@example.com",
     password: "pw",
@@ -574,26 +538,34 @@ test("Deletion requires exact confirmation, protects genuine users, removes R2/C
       body: JSON.stringify({ seedInitialActivity: true }),
     }),
     env,
-    { adminBackend: backend, fetcher, nowSec: () => 1_760_000_000, nowMs: () => 1_760_000_000_000 }
+    {
+      adminBackend: authAdmin,
+      testCommunityStore: store,
+      fetcher,
+      nowSec: () => 1_760_000_000,
+      nowMs: () => 1_760_000_000_000,
+    }
   );
 
   // Refuses genuine user inside selected deletion
   const genuineReport = await deleteSelectedTestAccounts({
     env,
-    backend,
+    store,
+    authAdmin,
     targetUids: ["genuine_user_1"],
     fetcher,
   });
   assert.equal(genuineReport.status, "PARTIAL_FAILURE");
   assert.equal(genuineReport.failedUids.length, 1);
-  assert.ok(await backend.getDocument("publicProfiles/genuine_user_1"));
-  assert.ok(backend.authUsers.has("genuine_user_1"));
+  assert.ok(await store.getDocument("publicProfiles/genuine_user_1"));
+  assert.ok(authAdmin.authUsers.has("genuine_user_1"));
 
   // Wrong confirmation rejected
   await assert.rejects(() =>
     deleteTestCommunity({
       env,
-      backend,
+      store,
+      authAdmin,
       confirmationText: "wrong phrase",
       fetcher,
     })
@@ -602,19 +574,21 @@ test("Deletion requires exact confirmation, protects genuine users, removes R2/C
   // Single test account deletion works cleanly
   const singleReport = await deleteSelectedTestAccounts({
     env,
-    backend,
+    store,
+    authAdmin,
     targetUids: ["tc_global_01"],
     fetcher,
   });
   assert.equal(singleReport.status, "COMPLETED");
-  assert.equal(await backend.getDocument("publicProfiles/tc_global_01"), null);
-  assert.equal(backend.authUsers.has("tc_global_01"), false);
+  assert.equal(await store.getDocument("publicProfiles/tc_global_01"), null);
+  assert.equal(authAdmin.authUsers.has("tc_global_01"), false);
 
   // Simulate transient auth failure on tc_global_50, then resume deletion job
-  backend.failDeleteUids.add("tc_global_50");
+  authAdmin.failDeleteUids.add("tc_global_50");
   const partialReport = await deleteTestCommunity({
     env,
-    backend,
+    store,
+    authAdmin,
     confirmationText: DELETE_COMMUNITY_CONFIRMATION,
     fetcher,
     nowMs: 1_760_001_000_000,
@@ -624,10 +598,11 @@ test("Deletion requires exact confirmation, protects genuine users, removes R2/C
   assert.equal(partialReport.completedUids.length, 48);
 
   // Clear simulated failure and resume job
-  backend.failDeleteUids.delete("tc_global_50");
+  authAdmin.failDeleteUids.delete("tc_global_50");
   const resumedReport = await deleteTestCommunity({
     env,
-    backend,
+    store,
+    authAdmin,
     confirmationText: DELETE_COMMUNITY_CONFIRMATION,
     resumeJobId: partialReport.jobId,
     fetcher,
@@ -638,21 +613,22 @@ test("Deletion requires exact confirmation, protects genuine users, removes R2/C
   assert.equal(resumedReport.completedUids.length, 49);
 
   // All 50 test accounts, posts, stories, mediaAssets, and R2 objects are gone, while genuine_user_1 remains untouched!
-  const remainingProfiles = await backend.listCollection("publicProfiles", 200);
+  const remainingProfiles = await store.listCollection("publicProfiles", 200);
   assert.equal(remainingProfiles.length, 1);
   assert.equal(remainingProfiles[0].id, "genuine_user_1");
-  assert.equal(backend.authUsers.size, 1);
-  assert.ok(backend.authUsers.has("genuine_user_1"));
+  assert.equal(authAdmin.authUsers.size, 1);
+  assert.ok(authAdmin.authUsers.has("genuine_user_1"));
   assert.equal(publicBucket.store.size, 0);
   assert.ok(deletedCloudinaryKeys.length >= 50);
+  assert.equal(requestedUrls.filter((u) => u.includes("firestore.googleapis.com")).length, 0);
 });
 
-test("HttpFirebaseAdminBackend preserves globalThis fetch receiver on generate and enforces generation lock", async () => {
+test("HttpFirebaseAdminBackend preserves globalThis fetch receiver, writes Test Community data only to D1, and enforces the generation lock", async () => {
   clearJwksCacheForTests();
   clearGoogleAuthCacheForTests();
 
   const keys = await generateTestRsaKeys();
-  const { env: baseEnv, publicBucket } = createEnvAndFetcher(keys.publicJwk);
+  const { env: baseEnv, db, publicBucket } = createEnvAndFetcher(keys.publicJwk);
   const env: Env = {
     ...baseEnv,
     GOOGLE_SERVICE_ACCOUNT_JSON: JSON.stringify({
@@ -664,31 +640,9 @@ test("HttpFirebaseAdminBackend preserves globalThis fetch receiver on generate a
   };
   const adminJwt = await signJwt(keys.privateKey, "admin_uid_1", "davidelvisaghamomwan@gmail.com");
 
-  const firestoreDocs = new Map<string, Record<string, FirestoreValue>>();
   const authUsers = new Map<string, { localId: string; email: string }>();
   let strictFetchCalls = 0;
-
-  function matchesFieldFilter(
-    fields: Record<string, FirestoreValue>,
-    filter: { field?: { fieldPath?: string }; op?: string; value?: FirestoreValue }
-  ): boolean {
-    const fieldPath = filter.field?.fieldPath ?? "";
-    const actual = fields[fieldPath];
-    const expected = filter.value;
-    if (!actual || !expected) return false;
-    if (filter.op === "EQUAL") {
-      if ("stringValue" in actual && "stringValue" in expected) {
-        return actual.stringValue === expected.stringValue;
-      }
-      if ("booleanValue" in actual && "booleanValue" in expected) {
-        return actual.booleanValue === expected.booleanValue;
-      }
-      if ("integerValue" in actual && "integerValue" in expected) {
-        return actual.integerValue === expected.integerValue;
-      }
-    }
-    return false;
-  }
+  let firestoreCalls = 0;
 
   const originalFetch = globalThis.fetch;
   function strictMockFetch(
@@ -707,6 +661,11 @@ test("HttpFirebaseAdminBackend preserves globalThis fetch receiver on generate a
         : input instanceof URL
           ? input.toString()
           : input.url;
+
+    if (urlStr.includes("firestore.googleapis.com")) {
+      firestoreCalls++;
+      return Promise.resolve(new Response("Firestore must not be called", { status: 500 }));
+    }
 
     if (urlStr.includes("jwk")) {
       return Promise.resolve(
@@ -764,123 +723,13 @@ test("HttpFirebaseAdminBackend preserves globalThis fetch receiver on generate a
       return Promise.resolve(new Response(JSON.stringify({ users: [] }), { status: 200 }));
     }
 
-    if (urlStr.startsWith("https://firestore.googleapis.com/v1/")) {
-      const parsed = new URL(urlStr);
-      const docMarker = "/v1/";
-      const rawPath = parsed.pathname.slice(parsed.pathname.indexOf(docMarker) + docMarker.length);
-
-      if (rawPath.endsWith(":commit")) {
-        const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
-          writes?: Array<{
-            update?: { name?: string; fields?: Record<string, FirestoreValue> };
-            delete?: string;
-          }>;
-        };
-        for (const write of body.writes ?? []) {
-          if (write.delete) {
-            firestoreDocs.delete(write.delete);
-          } else if (write.update?.name) {
-            firestoreDocs.set(write.update.name, write.update.fields ?? {});
-          }
-        }
-        return Promise.resolve(
-          new Response(JSON.stringify({ writeResults: [] }), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          })
-        );
-      }
-
-      if (rawPath.endsWith(":runQuery")) {
-        const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
-          structuredQuery?: {
-            from?: Array<{ collectionId?: string }>;
-            where?: {
-              fieldFilter?: { field?: { fieldPath?: string }; op?: string; value?: FirestoreValue };
-              compositeFilter?: {
-                filters?: Array<{
-                  fieldFilter?: { field?: { fieldPath?: string }; op?: string; value?: FirestoreValue };
-                }>;
-              };
-            };
-            limit?: number;
-          };
-        };
-        const collectionId = body.structuredQuery?.from?.[0]?.collectionId ?? "";
-        const filters: Array<{ field?: { fieldPath?: string }; op?: string; value?: FirestoreValue }> = [];
-        if (body.structuredQuery?.where?.fieldFilter) {
-          filters.push(body.structuredQuery.where.fieldFilter);
-        }
-        for (const sub of body.structuredQuery?.where?.compositeFilter?.filters ?? []) {
-          if (sub.fieldFilter) filters.push(sub.fieldFilter);
-        }
-
-        const matched: Array<{ document: { name: string; fields: Record<string, FirestoreValue> } }> = [];
-        for (const [name, fields] of firestoreDocs.entries()) {
-          const segments = name.split("/");
-          if (segments[segments.length - 2] !== collectionId) continue;
-          if (!filters.every((f) => matchesFieldFilter(fields, f))) continue;
-          matched.push({ document: { name, fields } });
-        }
-        const limited =
-          body.structuredQuery?.limit && matched.length > body.structuredQuery.limit
-            ? matched.slice(0, body.structuredQuery.limit)
-            : matched;
-        return Promise.resolve(
-          new Response(JSON.stringify(limited.length > 0 ? limited : [{}]), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          })
-        );
-      }
-
-      const method = (init?.method ?? "GET").toUpperCase();
-      if (method === "GET") {
-        const fields = firestoreDocs.get(rawPath);
-        if (!fields) {
-          return Promise.resolve(new Response(JSON.stringify({ error: { status: "NOT_FOUND" } }), { status: 404 }));
-        }
-        return Promise.resolve(
-          new Response(JSON.stringify({ name: rawPath, fields }), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          })
-        );
-      }
-
-      if (method === "PATCH") {
-        const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
-          fields?: Record<string, FirestoreValue>;
-        };
-        const existing = firestoreDocs.get(rawPath) ?? {};
-        const maskPaths = parsed.searchParams.getAll("updateMask.fieldPaths");
-        const next: Record<string, FirestoreValue> = { ...existing };
-        const incoming = body.fields ?? {};
-        if (maskPaths.length > 0) {
-          for (const key of maskPaths) {
-            if (key in incoming) {
-              next[key] = incoming[key];
-            }
-          }
-        } else {
-          Object.assign(next, incoming);
-        }
-        firestoreDocs.set(rawPath, next);
-        return Promise.resolve(
-          new Response(JSON.stringify({ name: rawPath, fields: next }), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          })
-        );
-      }
-    }
-
     return Promise.resolve(new Response(`Unexpected URL: ${urlStr}`, { status: 404 }));
   }
 
   globalThis.fetch = strictMockFetch as typeof fetch;
   try {
-    // Do NOT pass deps.adminBackend or deps.fetcher so real HttpFirebaseAdminBackend and globalThis.fetch run
+    // Do NOT pass deps.adminBackend, deps.testCommunityStore or deps.fetcher so the real
+    // HttpFirebaseAdminBackend, D1TestCommunityStore and globalThis.fetch run.
     const genRes1 = await handleRequest(
       new Request("https://worker.test/admin/test-community/generate", {
         method: "POST",
@@ -907,17 +756,16 @@ test("HttpFirebaseAdminBackend preserves globalThis fetch receiver on generate a
     assert.equal(authUsers.size, 50);
     assert.ok(publicBucket.store.size >= 50);
     assert.ok(strictFetchCalls > 100);
+    assert.equal(firestoreCalls, 0, "generate must never call Firestore");
 
-    const docPrefix = `projects/${env.FIREBASE_PROJECT_ID}/databases/${env.FIRESTORE_DATABASE_ID}/documents`;
-    const samplePub = firestoreDocs.get(`${docPrefix}/publicProfiles/tc_global_01`);
+    const store = new D1TestCommunityStore(db);
+    const samplePub = await store.getDocument("publicProfiles/tc_global_01");
     assert.ok(samplePub);
-    assert.deepEqual(samplePub.isTestAccount, { booleanValue: true });
-    assert.deepEqual(samplePub.isVerified, { booleanValue: false });
-    const samplePriv = firestoreDocs.get(`${docPrefix}/users/tc_global_01`);
+    assert.equal(samplePub.data.isTestAccount, true);
+    assert.equal(samplePub.data.isVerified, false);
+    const samplePriv = await store.getDocument("users/tc_global_01");
     assert.ok(samplePriv);
-    const sampleEmailVal = samplePriv.email;
-    assert.ok(sampleEmailVal && "stringValue" in sampleEmailVal);
-    assert.ok(sampleEmailVal.stringValue.endsWith("@test-community.kindred.invalid"));
+    assert.ok(String(samplePriv.data.email).endsWith("@test-community.kindred.invalid"));
 
     // Retry while all 50 exist creates 0 duplicates and releases lock cleanly
     const genRes2 = await handleRequest(
@@ -939,12 +787,10 @@ test("HttpFirebaseAdminBackend preserves globalThis fetch receiver on generate a
     assert.equal(genJson2.totalAccounts, 50);
 
     // Concurrent generation request while an active lock exists must fail with 409 GENERATION_IN_PROGRESS
-    const summaryPath = `${docPrefix}/testCommunities/${DEFAULT_TEST_COMMUNITY_ID}`;
-    const summaryFields = firestoreDocs.get(summaryPath) ?? {};
-    firestoreDocs.set(summaryPath, {
-      ...summaryFields,
-      lockOwnerId: { stringValue: "gen_in_flight" },
-      lockExpiresAtMs: { integerValue: String(1_760_000_200_000) },
+    const lockedStore = new D1TestCommunityStore(db);
+    await lockedStore.patchDocument(`testCommunities/${DEFAULT_TEST_COMMUNITY_ID}`, {
+      lockOwnerId: "gen_in_flight",
+      lockExpiresAtMs: 1_760_000_200_000,
     });
 
     const lockedRes = await handleRequest(
@@ -962,9 +808,205 @@ test("HttpFirebaseAdminBackend preserves globalThis fetch receiver on generate a
     assert.equal(lockedRes.status, 409);
     const lockedJson = (await lockedRes.json()) as { error: string };
     assert.equal(lockedJson.error, "GENERATION_IN_PROGRESS");
+    assert.equal(firestoreCalls, 0, "no Test Community operation may call Firestore");
   } finally {
     globalThis.fetch = originalFetch;
     clearGoogleAuthCacheForTests();
     clearJwksCacheForTests();
   }
+});
+
+test("D1 admin_users grants verified moderators access to both admin gates and rejects unverified or non-admin identities", async () => {
+  clearJwksCacheForTests();
+  const keys = await generateTestRsaKeys();
+  const { env, store, authAdmin, fetcher } = createEnvAndFetcher(keys.publicJwk);
+
+  // uid-only grant mirrors a retired Firestore admins/{uid} document.
+  await env.DB!.prepare(
+    `INSERT INTO admin_users (uid, email, role, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?)`
+  )
+    .bind("mod_uid_1", "", "MODERATOR", 1, 1)
+    .run();
+  // email grant with a different uid still matches case-insensitively.
+  await env.DB!.prepare(
+    `INSERT INTO admin_users (uid, email, role, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?)`
+  )
+    .bind("legacy_uid_2", "Mod2@Example.com", "ADMIN", 1, 1)
+    .run();
+  // Unsupported roles grant nothing.
+  await env.DB!.prepare(
+    `INSERT INTO admin_users (uid, email, role, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?)`
+  )
+    .bind("mod_uid_3", "mod3@example.com", "MEMBER", 1, 1)
+    .run();
+
+  const callAdminRoutes = async (jwt: string) => {
+    const deps = { adminBackend: authAdmin, testCommunityStore: store, fetcher, nowSec: () => 1_760_000_000 };
+    const overview = await handleRequest(
+      new Request("https://worker.test/admin/test-community/overview", {
+        headers: { Authorization: `Bearer ${jwt}` },
+      }),
+      env,
+      deps
+    );
+    const d1Admin = await handleRequest(
+      new Request("https://worker.test/api/v1/admin/overview", {
+        headers: { Authorization: `Bearer ${jwt}` },
+      }),
+      env,
+      deps
+    );
+    return { overview: overview.status, d1Admin: d1Admin.status };
+  };
+
+  // uid grant, email not listed in ADMIN_EMAILS
+  const modJwt = await signJwt(keys.privateKey, "mod_uid_1", "mod1@example.com");
+  assert.deepEqual(await callAdminRoutes(modJwt), { overview: 200, d1Admin: 200 });
+
+  // email grant matches a different uid, case-insensitively
+  const emailJwt = await signJwt(keys.privateKey, "mod_uid_2", "mod2@example.com");
+  assert.deepEqual(await callAdminRoutes(emailJwt), { overview: 200, d1Admin: 200 });
+
+  // verified email is mandatory even with a uid grant
+  const unverifiedJwt = await signJwt(
+    keys.privateKey,
+    "mod_uid_1",
+    "mod1@example.com",
+    1_760_000_000,
+    false
+  );
+  assert.deepEqual(await callAdminRoutes(unverifiedJwt), { overview: 403, d1Admin: 403 });
+
+  // non-admin role and unknown identities are rejected
+  const memberJwt = await signJwt(keys.privateKey, "mod_uid_3", "mod3@example.com");
+  assert.deepEqual(await callAdminRoutes(memberJwt), { overview: 403, d1Admin: 403 });
+  const strangerJwt = await signJwt(keys.privateKey, "user_regular_2", "user2@example.com");
+  assert.deepEqual(await callAdminRoutes(strangerJwt), { overview: 403, d1Admin: 403 });
+});
+
+test("Admin role endpoints grant, change and revoke admin_users by uid or email and are admin-only", async () => {
+  clearJwksCacheForTests();
+  const keys = await generateTestRsaKeys();
+  const { env, store, authAdmin, fetcher } = createEnvAndFetcher(keys.publicJwk);
+  const ownerJwt = await signJwt(keys.privateKey, "admin_uid_1", "davidelvisaghamomwan@gmail.com");
+
+  const roleCall = (
+    method: "POST" | "PUT" | "DELETE",
+    body: Record<string, unknown> | null,
+    jwt: string = ownerJwt
+  ) =>
+    handleRequest(
+      new Request("https://worker.test/api/v1/admin/roles", {
+        method,
+        headers: { Authorization: `Bearer ${jwt}`, "Content-Type": "application/json" },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      }),
+      env,
+      { adminBackend: authAdmin, testCommunityStore: store, fetcher, nowSec: () => 1_760_000_000 }
+    );
+
+  // Grant by uid, the equivalent of a retired Firestore admins/{uid} document.
+  const grantRes = await roleCall("POST", { uid: "ported_mod_1", email: "ported1@example.com", role: "MODERATOR" });
+  assert.equal(grantRes.status, 200);
+  const grantJson = (await grantRes.json()) as { admin: { uid: string; email: string; role: string } };
+  assert.deepEqual(grantJson.admin, { uid: "ported_mod_1", email: "ported1@example.com", role: "MODERATOR" });
+
+  // The ported moderator can immediately use both admin gates.
+  const portedJwt = await signJwt(keys.privateKey, "ported_mod_1", "ported1@example.com");
+  const deps = { adminBackend: authAdmin, testCommunityStore: store, fetcher, nowSec: () => 1_760_000_000 };
+  const d1Overview = await handleRequest(
+    new Request("https://worker.test/api/v1/admin/overview", { headers: { Authorization: `Bearer ${portedJwt}` } }),
+    env,
+    deps
+  );
+  assert.equal(d1Overview.status, 200);
+  const workerOverview = await handleRequest(
+    new Request("https://worker.test/admin/test-community/overview", {
+      headers: { Authorization: `Bearer ${portedJwt}` },
+    }),
+    env,
+    deps
+  );
+  assert.equal(workerOverview.status, 200);
+
+  // Change the role by uid without clearing the stored email.
+  const changeRes = await roleCall("POST", { uid: "ported_mod_1", role: "ADMIN" });
+  assert.equal(changeRes.status, 200);
+  const changedRow = await env.DB!.prepare(`SELECT uid, email, role FROM admin_users WHERE uid = ?`)
+    .bind("ported_mod_1")
+    .first<{ uid: string; email: string; role: string }>();
+  assert.equal(changedRow?.uid, "ported_mod_1");
+  assert.equal(changedRow?.email, "ported1@example.com");
+  assert.equal(changedRow?.role, "ADMIN");
+
+  // Grant by email only, then change that grant by email.
+  const emailGrantRes = await roleCall("POST", { email: "Ported2@Example.com", role: "MODERATOR" });
+  assert.equal(emailGrantRes.status, 200);
+  const emailGrantJson = (await emailGrantRes.json()) as { admin: { uid: string; email: string; role: string } };
+  assert.equal(emailGrantJson.admin.uid, "email:ported2@example.com");
+  assert.equal(emailGrantJson.admin.email, "ported2@example.com");
+
+  const emailChangeRes = await roleCall("PUT", { email: "ported2@example.com", role: "ADMIN" });
+  assert.equal(emailChangeRes.status, 200);
+  const emailChanged = await env.DB!.prepare(`SELECT uid, role FROM admin_users WHERE email = ?`)
+    .bind("ported2@example.com")
+    .first<{ uid: string; role: string }>();
+  assert.equal(emailChanged?.uid, "email:ported2@example.com");
+  assert.equal(emailChanged?.role, "ADMIN");
+
+  const ported2Jwt = await signJwt(keys.privateKey, "mod_uid_2", "ported2@example.com");
+  const ported2Overview = await handleRequest(
+    new Request("https://worker.test/api/v1/admin/overview", { headers: { Authorization: `Bearer ${ported2Jwt}` } }),
+    env,
+    deps
+  );
+  assert.equal(ported2Overview.status, 200);
+
+  // Revoke by email removes the grant and access with it.
+  const revokeEmailRes = await roleCall("DELETE", { email: "ported2@example.com" });
+  assert.equal(revokeEmailRes.status, 200);
+  const revokeEmailJson = (await revokeEmailRes.json()) as { revoked: number };
+  assert.equal(revokeEmailJson.revoked, 1);
+  const ported2After = await handleRequest(
+    new Request("https://worker.test/api/v1/admin/overview", { headers: { Authorization: `Bearer ${ported2Jwt}` } }),
+    env,
+    deps
+  );
+  assert.equal(ported2After.status, 403);
+
+  // Revoke by uid also removes access.
+  const revokeUidRes = await roleCall("DELETE", { uid: "ported_mod_1" });
+  assert.equal(revokeUidRes.status, 200);
+  const revokeUidJson = (await revokeUidRes.json()) as { revoked: number };
+  assert.equal(revokeUidJson.revoked, 1);
+  const portedAfter = await handleRequest(
+    new Request("https://worker.test/api/v1/admin/overview", { headers: { Authorization: `Bearer ${portedJwt}` } }),
+    env,
+    deps
+  );
+  assert.equal(portedAfter.status, 403);
+
+  // Validation failures.
+  assert.equal((await roleCall("POST", { uid: "someone", role: "SUPERUSER" })).status, 400);
+  assert.equal((await roleCall("POST", { uid: "someone", email: "not-an-email" })).status, 400);
+  assert.equal((await roleCall("POST", { role: "ADMIN" })).status, 400);
+  assert.equal((await roleCall("DELETE", null)).status, 400);
+
+  // Only admins may manage roles, and a verified email is required.
+  const strangerJwt = await signJwt(keys.privateKey, "user_regular_2", "user2@example.com");
+  assert.equal((await roleCall("POST", { uid: "escalated_user", role: "ADMIN" }, strangerJwt)).status, 403);
+  assert.equal((await roleCall("DELETE", { uid: "admin" }, strangerJwt)).status, 403);
+  const unverifiedOwnerJwt = await signJwt(
+    keys.privateKey,
+    "admin_uid_1",
+    "davidelvisaghamomwan@gmail.com",
+    1_760_000_000,
+    false
+  );
+  assert.equal((await roleCall("POST", { uid: "escalated_user", role: "ADMIN" }, unverifiedOwnerJwt)).status, 403);
+
+  // Revoking an unknown target is idempotent rather than an error.
+  const unknownRevoke = await roleCall("DELETE", { uid: "never_granted" });
+  assert.equal(unknownRevoke.status, 200);
+  assert.equal(((await unknownRevoke.json()) as { revoked: number }).revoked, 0);
 });

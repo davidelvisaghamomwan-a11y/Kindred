@@ -1,5 +1,4 @@
 import type { Env } from "./types.ts";
-import type { FirebaseAdminBackend, FirestoreDocument } from "./firebaseAdmin.ts";
 import { parseJsonStringArray, parseProfileRow } from "./d1Utils.ts";
 
 const STRIPPED_LOCATION_KEYS = new Set([
@@ -36,7 +35,7 @@ export async function handleFeedRequest(request: Request, env: Env): Promise<Res
   }
 
   try {
-    // Primary D1 backing when DB is bound
+    // D1 is the single source of truth for feed snapshots.
     if (env.DB) {
       if (path.includes("/reels")) {
         const rows = await env.DB
@@ -159,56 +158,22 @@ export async function handleFeedRequest(request: Request, env: Env): Promise<Res
   }
 }
 
-export async function refreshFeedSnapshots(env: Env, backend?: FirebaseAdminBackend): Promise<void> {
-  if (!env.FEED_KV) return;
+/**
+ * Builds KV feed snapshots from Cloudflare D1 only. When D1 is not bound no
+ * snapshot is produced; there is no Firestore read fallback.
+ */
+export async function refreshFeedSnapshots(env: Env): Promise<void> {
+  if (!env.FEED_KV || !env.DB) return;
 
   try {
-    if (env.DB) {
-      const [feedRows, reelRows, profileRows] = await Promise.all([
-        env.DB.prepare(`SELECT * FROM feed_posts ORDER BY created_at_ms DESC LIMIT 30`).all<Record<string, unknown>>(),
-        env.DB.prepare(`SELECT * FROM video_reels ORDER BY created_at_ms DESC LIMIT 30`).all<Record<string, unknown>>(),
-        env.DB.prepare(`SELECT * FROM profiles WHERE discoverable = 1 AND suspended = 0 ORDER BY updated_at_ms DESC LIMIT 30`).all<Record<string, unknown>>(),
-      ]);
-      await env.FEED_KV.put("feed_posts", JSON.stringify(feedRows.results), { expirationTtl: 86400 });
-      await env.FEED_KV.put("video_reels", JSON.stringify(reelRows.results), { expirationTtl: 86400 });
-      await env.FEED_KV.put("discovery_profiles", JSON.stringify(profileRows.results.map(parseProfileRow)), { expirationTtl: 86400 });
-      return;
-    }
-
-    if (!backend) return;
-
-    const feedDocs = await backend.runQuery({
-      collectionId: "feedPosts",
-      limit: 30,
-      orderBy: [{ field: "createdAt", direction: "DESCENDING" }],
-    }).catch(() => [] as FirestoreDocument[]);
-    await env.FEED_KV.put(
-      "feed_posts",
-      JSON.stringify(feedDocs.map((doc) => stripLocationTags({ id: doc.id, ...doc.data }))),
-      { expirationTtl: 86400 }
-    );
-
-    const reelDocs = await backend.runQuery({
-      collectionId: "videoPosts",
-      limit: 30,
-      orderBy: [{ field: "createdAt", direction: "DESCENDING" }],
-    }).catch(() => [] as FirestoreDocument[]);
-    await env.FEED_KV.put(
-      "video_reels",
-      JSON.stringify(reelDocs.map((doc) => stripLocationTags({ id: doc.id, ...doc.data }))),
-      { expirationTtl: 86400 }
-    );
-
-    const profileDocs = await backend.runQuery({
-      collectionId: "publicProfiles",
-      filters: [{ field: "discoverable", op: "EQUAL", value: true }],
-      limit: 30,
-    }).catch(() => [] as FirestoreDocument[]);
-    await env.FEED_KV.put(
-      "discovery_profiles",
-      JSON.stringify(profileDocs.map((doc) => stripLocationTags({ userId: doc.id, ...doc.data }))),
-      { expirationTtl: 86400 }
-    );
+    const [feedRows, reelRows, profileRows] = await Promise.all([
+      env.DB.prepare(`SELECT * FROM feed_posts ORDER BY created_at_ms DESC LIMIT 30`).all<Record<string, unknown>>(),
+      env.DB.prepare(`SELECT * FROM video_reels ORDER BY created_at_ms DESC LIMIT 30`).all<Record<string, unknown>>(),
+      env.DB.prepare(`SELECT * FROM profiles WHERE discoverable = 1 AND suspended = 0 ORDER BY updated_at_ms DESC LIMIT 30`).all<Record<string, unknown>>(),
+    ]);
+    await env.FEED_KV.put("feed_posts", JSON.stringify(feedRows.results), { expirationTtl: 86400 });
+    await env.FEED_KV.put("video_reels", JSON.stringify(reelRows.results), { expirationTtl: 86400 });
+    await env.FEED_KV.put("discovery_profiles", JSON.stringify(profileRows.results.map(parseProfileRow)), { expirationTtl: 86400 });
   } catch (e) {
     console.warn("refreshFeedSnapshots warning: unable to snapshot to KV", e);
   }

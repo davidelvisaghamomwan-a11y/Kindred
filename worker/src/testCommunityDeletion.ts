@@ -2,8 +2,9 @@ import {
   deletePublicMediaFromCloudinary,
   getCloudinaryConfig,
 } from "./cloudinary.ts";
-import { fsTimestamp } from "./firebaseAdmin.ts";
-import type { FirebaseAdminBackend, FirestoreDocument, FirestoreWriteOp } from "./firebaseAdmin.ts";
+import { communityTimestamp } from "./testCommunityStore.ts";
+import type { CommunityDocument, CommunityWriteOp, TestCommunityStore } from "./testCommunityStore.ts";
+import type { FirebaseAuthAdminBackend } from "./firebaseAdmin.ts";
 import { DEFAULT_TEST_COMMUNITY_ID } from "./testCommunityData.ts";
 import { HttpError } from "./types.ts";
 import type { Env } from "./types.ts";
@@ -54,21 +55,21 @@ function isOwnedTestObjectKey(objectKey: string, uid: string): boolean {
 }
 
 async function deleteSubcollectionDocs(
-  backend: FirebaseAdminBackend,
+  store: TestCommunityStore,
   parentDocPath: string,
   subcollectionName: string
 ): Promise<number> {
-  const docs = await backend.listCollection(`${parentDocPath}/${subcollectionName}`, 200);
+  const docs = await store.listCollection(`${parentDocPath}/${subcollectionName}`, 200);
   if (docs.length === 0) return 0;
-  const ops: FirestoreWriteOp[] = docs.map((d) => ({ type: "delete", path: d.path }));
-  await backend.commitWrites(ops);
+  const ops: CommunityWriteOp[] = docs.map((d) => ({ type: "delete", path: d.path }));
+  await store.commitWrites(ops);
   return ops.length;
 }
 
 async function deleteMediaAssetVerified(
   env: Env,
-  backend: FirebaseAdminBackend,
-  assetDoc: FirestoreDocument,
+  store: TestCommunityStore,
+  assetDoc: CommunityDocument,
   expectedOwnerUid: string,
   communityId: string,
   fetcher?: typeof fetch
@@ -91,21 +92,21 @@ async function deleteMediaAssetVerified(
       await deletePublicMediaFromCloudinary(cloudinaryConfig, objectKey, resourceType, fetcher);
     }
   }
-  await backend.deleteDocument(assetDoc.path);
+  await store.deleteDocument(assetDoc.path);
   return true;
 }
 
 export async function assertTestAccountVerifiedForDeletion(
-  backend: FirebaseAdminBackend,
+  store: TestCommunityStore,
   uid: string,
   communityId: string
 ): Promise<{
-  accountDoc: FirestoreDocument | null;
-  profileDoc: FirestoreDocument | null;
+  accountDoc: CommunityDocument | null;
+  profileDoc: CommunityDocument | null;
 }> {
   const [accountDoc, profileDoc] = await Promise.all([
-    backend.getDocument(`testCommunityAccounts/${uid}`),
-    backend.getDocument(`publicProfiles/${uid}`),
+    store.getDocument(`testCommunityAccounts/${uid}`),
+    store.getDocument(`publicProfiles/${uid}`),
   ]);
 
   if (profileDoc) {
@@ -137,7 +138,7 @@ export async function assertTestAccountVerifiedForDeletion(
 
   if (!accountDoc && !profileDoc) {
     // Allow idempotent cleanup only if uid follows test-community prefix and no genuine user doc exists.
-    const privateUser = await backend.getDocument(`users/${uid}`);
+    const privateUser = await store.getDocument(`users/${uid}`);
     if (privateUser && privateUser.data.isTestAccount !== true) {
       throw new HttpError(
         403,
@@ -152,24 +153,25 @@ export async function assertTestAccountVerifiedForDeletion(
 
 export async function deleteSingleTestAccountData(params: {
   env: Env;
-  backend: FirebaseAdminBackend;
+  store: TestCommunityStore;
+  authAdmin: FirebaseAuthAdminBackend;
   uid: string;
   communityId: string;
   fetcher?: typeof fetch;
 }): Promise<AccountDeletionOutcome> {
-  const { env, backend, uid, communityId, fetcher } = params;
-  const { accountDoc, profileDoc } = await assertTestAccountVerifiedForDeletion(backend, uid, communityId);
+  const { env, store, authAdmin, uid, communityId, fetcher } = params;
+  const { accountDoc, profileDoc } = await assertTestAccountVerifiedForDeletion(store, uid, communityId);
 
   let deletedDocsCount = 0;
   let deletedMediaCount = 0;
 
   // 1. Delete verified testMediaAssets owned by uid
-  const assetDocs = await backend.runQuery({
+  const assetDocs = await store.runQuery({
     collectionId: "testMediaAssets",
     filters: [{ field: "ownerUid", op: "EQUAL", value: uid }],
   });
   for (const assetDoc of assetDocs) {
-    const ok = await deleteMediaAssetVerified(env, backend, assetDoc, uid, communityId, fetcher);
+    const ok = await deleteMediaAssetVerified(env, store, assetDoc, uid, communityId, fetcher);
     if (ok) {
       deletedMediaCount++;
       deletedDocsCount++;
@@ -191,46 +193,46 @@ export async function deleteSingleTestAccountData(params: {
   }
 
   // 2. Delete owned feedPosts + subcollections
-  const feedPosts = await backend.runQuery({
+  const feedPosts = await store.runQuery({
     collectionId: "feedPosts",
     filters: [{ field: "userId", op: "EQUAL", value: uid }],
   });
   for (const post of feedPosts) {
-    deletedDocsCount += await deleteSubcollectionDocs(backend, post.path, "comments");
-    deletedDocsCount += await deleteSubcollectionDocs(backend, post.path, "mediaChunks");
-    await backend.deleteDocument(post.path);
+    deletedDocsCount += await deleteSubcollectionDocs(store, post.path, "comments");
+    deletedDocsCount += await deleteSubcollectionDocs(store, post.path, "mediaChunks");
+    await store.deleteDocument(post.path);
     deletedDocsCount++;
   }
 
   // 3. Delete owned stories + subcollections
-  const stories = await backend.runQuery({
+  const stories = await store.runQuery({
     collectionId: "stories",
     filters: [{ field: "userId", op: "EQUAL", value: uid }],
   });
   for (const story of stories) {
-    deletedDocsCount += await deleteSubcollectionDocs(backend, story.path, "mediaChunks");
-    await backend.deleteDocument(story.path);
+    deletedDocsCount += await deleteSubcollectionDocs(store, story.path, "mediaChunks");
+    await store.deleteDocument(story.path);
     deletedDocsCount++;
   }
 
   // 4. Delete owned highlights & videoPosts
-  const highlights = await backend.runQuery({
+  const highlights = await store.runQuery({
     collectionId: "highlights",
     filters: [{ field: "userId", op: "EQUAL", value: uid }],
   });
   for (const h of highlights) {
-    await backend.deleteDocument(h.path);
+    await store.deleteDocument(h.path);
     deletedDocsCount++;
   }
 
-  const videoPosts = await backend.runQuery({
+  const videoPosts = await store.runQuery({
     collectionId: "videoPosts",
     filters: [{ field: "userId", op: "EQUAL", value: uid }],
   });
   for (const vp of videoPosts) {
-    deletedDocsCount += await deleteSubcollectionDocs(backend, vp.path, "comments");
-    deletedDocsCount += await deleteSubcollectionDocs(backend, vp.path, "mediaChunks");
-    await backend.deleteDocument(vp.path);
+    deletedDocsCount += await deleteSubcollectionDocs(store, vp.path, "comments");
+    deletedDocsCount += await deleteSubcollectionDocs(store, vp.path, "mediaChunks");
+    await store.deleteDocument(vp.path);
     deletedDocsCount++;
   }
 
@@ -254,56 +256,56 @@ export async function deleteSingleTestAccountData(params: {
 
   const uniqueEdgePaths = new Set<string>();
   for (const [col, field] of edgeQueries) {
-    const docs = await backend.runQuery({
+    const docs = await store.runQuery({
       collectionId: col,
       filters: [{ field, op: "EQUAL", value: uid }],
     });
     for (const d of docs) uniqueEdgePaths.add(d.path);
   }
 
-  const friendships = await backend.runQuery({
+  const friendships = await store.runQuery({
     collectionId: "friendships",
     filters: [{ field: "participantUids", op: "ARRAY_CONTAINS", value: uid }],
   });
   for (const f of friendships) uniqueEdgePaths.add(f.path);
 
   if (uniqueEdgePaths.size > 0) {
-    const ops: FirestoreWriteOp[] = Array.from(uniqueEdgePaths).map((path) => ({
+    const ops: CommunityWriteOp[] = Array.from(uniqueEdgePaths).map((path) => ({
       type: "delete",
       path,
     }));
-    await backend.commitWrites(ops);
+    await store.commitWrites(ops);
     deletedDocsCount += ops.length;
   }
 
   // 6. Delete matches & their messages/typing/calls subcollections
-  const matches = await backend.runQuery({
+  const matches = await store.runQuery({
     collectionId: "matches",
     filters: [{ field: "participantUids", op: "ARRAY_CONTAINS", value: uid }],
   });
   for (const matchDoc of matches) {
-    const messages = await backend.listCollection(`${matchDoc.path}/messages`, 200);
+    const messages = await store.listCollection(`${matchDoc.path}/messages`, 200);
     for (const msg of messages) {
-      deletedDocsCount += await deleteSubcollectionDocs(backend, msg.path, "mediaChunks");
+      deletedDocsCount += await deleteSubcollectionDocs(store, msg.path, "mediaChunks");
     }
-    deletedDocsCount += await deleteSubcollectionDocs(backend, matchDoc.path, "messages");
-    deletedDocsCount += await deleteSubcollectionDocs(backend, matchDoc.path, "typing");
-    const calls = await backend.listCollection(`${matchDoc.path}/calls`, 50);
+    deletedDocsCount += await deleteSubcollectionDocs(store, matchDoc.path, "messages");
+    deletedDocsCount += await deleteSubcollectionDocs(store, matchDoc.path, "typing");
+    const calls = await store.listCollection(`${matchDoc.path}/calls`, 50);
     for (const call of calls) {
-      deletedDocsCount += await deleteSubcollectionDocs(backend, call.path, "audioChunks");
-      deletedDocsCount += await deleteSubcollectionDocs(backend, call.path, "videoFrames");
+      deletedDocsCount += await deleteSubcollectionDocs(store, call.path, "audioChunks");
+      deletedDocsCount += await deleteSubcollectionDocs(store, call.path, "videoFrames");
     }
-    deletedDocsCount += await deleteSubcollectionDocs(backend, matchDoc.path, "calls");
-    await backend.deleteDocument(matchDoc.path);
+    deletedDocsCount += await deleteSubcollectionDocs(store, matchDoc.path, "calls");
+    await store.deleteDocument(matchDoc.path);
     deletedDocsCount++;
   }
 
   // 7. Delete user subcollections & geoCells & username & core profile docs
   for (const sub of ["favorites", "fcmTokens", "moderationNotices", "dismissedActivity", "verifications"]) {
-    deletedDocsCount += await deleteSubcollectionDocs(backend, `users/${uid}`, sub);
+    deletedDocsCount += await deleteSubcollectionDocs(store, `users/${uid}`, sub);
   }
 
-  const coreDeletes: FirestoreWriteOp[] = [];
+  const coreDeletes: CommunityWriteOp[] = [];
   const geohash3 = str(profileDoc?.data.geohash3);
   const geohash4 = str(profileDoc?.data.geohash4);
   if (geohash3) coreDeletes.push({ type: "delete", path: `geoCells/${geohash3}/profiles/${uid}` });
@@ -311,7 +313,7 @@ export async function deleteSingleTestAccountData(params: {
 
   const username = str(profileDoc?.data.username) || str(accountDoc?.data.username);
   if (username) {
-    const uDoc = await backend.getDocument(`usernames/${username}`);
+    const uDoc = await store.getDocument(`usernames/${username}`);
     if (uDoc && str(uDoc.data.userId) === uid) {
       coreDeletes.push({ type: "delete", path: `usernames/${username}` });
     }
@@ -324,11 +326,11 @@ export async function deleteSingleTestAccountData(params: {
     { type: "delete", path: `testCommunityAccounts/${uid}` }
   );
 
-  await backend.commitWrites(coreDeletes);
+  await store.commitWrites(coreDeletes);
   deletedDocsCount += coreDeletes.length;
 
   // 8. Delete Firebase Auth account
-  await backend.deleteAuthUser(uid);
+  await authAdmin.deleteAuthUser(uid);
 
   return {
     uid,
@@ -340,7 +342,8 @@ export async function deleteSingleTestAccountData(params: {
 
 export async function deleteSelectedTestAccounts(params: {
   env: Env;
-  backend: FirebaseAdminBackend;
+  store: TestCommunityStore;
+  authAdmin: FirebaseAuthAdminBackend;
   communityId?: string;
   targetUids: string[];
   fetcher?: typeof fetch;
@@ -374,7 +377,8 @@ export async function deleteSelectedTestAccounts(params: {
     try {
       const outcome = await deleteSingleTestAccountData({
         env: params.env,
-        backend: params.backend,
+        store: params.store,
+        authAdmin: params.authAdmin,
         uid,
         communityId,
         fetcher: params.fetcher,
@@ -392,22 +396,22 @@ export async function deleteSelectedTestAccounts(params: {
   report.status = report.failedUids.length === 0 ? "COMPLETED" : "PARTIAL_FAILURE";
   report.updatedAtMs = Date.now();
 
-  await params.backend.setDocument(`testDeletionJobs/${jobId}`, {
+  await params.store.setDocument(`testDeletionJobs/${jobId}`, {
     ...report,
-    updatedAt: fsTimestamp(report.updatedAtMs),
+    updatedAt: communityTimestamp(report.updatedAtMs),
   });
 
   // Update summary counters with remaining accounts
-  const remaining = await params.backend.runQuery({
+  const remaining = await params.store.runQuery({
     collectionId: "testCommunityAccounts",
     filters: [{ field: "testCommunityId", op: "EQUAL", value: communityId }],
   });
-  const summaryDoc = await params.backend.getDocument(`testCommunities/${communityId}`);
+  const summaryDoc = await params.store.getDocument(`testCommunities/${communityId}`);
   if (summaryDoc) {
-    await params.backend.patchDocument(`testCommunities/${communityId}`, {
+    await params.store.patchDocument(`testCommunities/${communityId}`, {
       totalGeneratedAccounts: remaining.length,
       activeAccountsCount: remaining.filter((d) => str(d.data.status) !== "DELETING").length,
-      updatedAt: fsTimestamp(report.updatedAtMs),
+      updatedAt: communityTimestamp(report.updatedAtMs),
     });
   }
 
@@ -416,7 +420,8 @@ export async function deleteSelectedTestAccounts(params: {
 
 export async function deleteTestCommunity(params: {
   env: Env;
-  backend: FirebaseAdminBackend;
+  store: TestCommunityStore;
+  authAdmin: FirebaseAuthAdminBackend;
   communityId?: string;
   confirmationText: string;
   resumeJobId?: string;
@@ -434,13 +439,13 @@ export async function deleteTestCommunity(params: {
   }
 
   const nowMs = params.nowMs ?? Date.now();
-  const summaryDoc = await params.backend.getDocument(`testCommunities/${communityId}`);
+  const summaryDoc = await params.store.getDocument(`testCommunities/${communityId}`);
   if (summaryDoc) {
-    await params.backend.patchDocument(`testCommunities/${communityId}`, {
+    await params.store.patchDocument(`testCommunities/${communityId}`, {
       status: "DELETING",
       lockOwnerId: "",
       lockExpiresAtMs: 0,
-      updatedAt: fsTimestamp(nowMs),
+      updatedAt: communityTimestamp(nowMs),
     });
   }
 
@@ -448,13 +453,13 @@ export async function deleteTestCommunity(params: {
   let pendingUids: string[];
 
   if (params.resumeJobId?.trim()) {
-    const existingJob = await params.backend.getDocument(`testDeletionJobs/${params.resumeJobId.trim()}`);
+    const existingJob = await params.store.getDocument(`testDeletionJobs/${params.resumeJobId.trim()}`);
     if (!existingJob) {
       throw new HttpError(404, "JOB_NOT_FOUND", "Deletion job not found.");
     }
     const completed = new Set(arrStrings(existingJob.data.completedUids));
     const priorFailed = arrStrings(existingJob.data.failedUids);
-    const remainingDocs = await params.backend.runQuery({
+    const remainingDocs = await params.store.runQuery({
       collectionId: "testCommunityAccounts",
       filters: [{ field: "testCommunityId", op: "EQUAL", value: communityId }],
     });
@@ -479,7 +484,7 @@ export async function deleteTestCommunity(params: {
       updatedAtMs: nowMs,
     };
   } else {
-    const accountDocs = await params.backend.runQuery({
+    const accountDocs = await params.store.runQuery({
       collectionId: "testCommunityAccounts",
       filters: [{ field: "testCommunityId", op: "EQUAL", value: communityId }],
     });
@@ -500,9 +505,9 @@ export async function deleteTestCommunity(params: {
       startedAtMs: nowMs,
       updatedAtMs: nowMs,
     };
-    await params.backend.setDocument(`testDeletionJobs/${jobId}`, {
+    await params.store.setDocument(`testDeletionJobs/${jobId}`, {
       ...report,
-      updatedAt: fsTimestamp(nowMs),
+      updatedAt: communityTimestamp(nowMs),
     });
   }
 
@@ -513,7 +518,8 @@ export async function deleteTestCommunity(params: {
       try {
         const outcome = await deleteSingleTestAccountData({
           env: params.env,
-          backend: params.backend,
+          store: params.store,
+          authAdmin: params.authAdmin,
           uid,
           communityId,
           fetcher: params.fetcher,
@@ -528,15 +534,15 @@ export async function deleteTestCommunity(params: {
       }
     }
     report.updatedAtMs = Date.now();
-    await params.backend.setDocument(`testDeletionJobs/${report.jobId}`, {
+    await params.store.setDocument(`testDeletionJobs/${report.jobId}`, {
       ...report,
-      updatedAt: fsTimestamp(report.updatedAtMs),
+      updatedAt: communityTimestamp(report.updatedAtMs),
     });
   }
 
   // Sweep any remaining community-tagged media assets & activity logs if accounts succeeded
   if (report.failedUids.length === 0) {
-    const leftoverAssets = await params.backend.runQuery({
+    const leftoverAssets = await params.store.runQuery({
       collectionId: "testMediaAssets",
       filters: [{ field: "testCommunityId", op: "EQUAL", value: communityId }],
     });
@@ -544,7 +550,7 @@ export async function deleteTestCommunity(params: {
       try {
         await deleteMediaAssetVerified(
           params.env,
-          params.backend,
+          params.store,
           assetDoc,
           str(assetDoc.data.ownerUid),
           communityId,
@@ -558,28 +564,28 @@ export async function deleteTestCommunity(params: {
       }
     }
 
-    const leftoverLogs = await params.backend.runQuery({
+    const leftoverLogs = await params.store.runQuery({
       collectionId: "testActivityLogs",
       filters: [{ field: "testCommunityId", op: "EQUAL", value: communityId }],
     });
     if (leftoverLogs.length > 0) {
-      await params.backend.commitWrites(
+      await params.store.commitWrites(
         leftoverLogs.map((l) => ({ type: "delete", path: l.path }))
       );
       report.deletedDocsCount += leftoverLogs.length;
     }
 
     if (report.failedUids.length === 0) {
-      await params.backend.deleteDocument(`testCommunities/${communityId}`);
+      await params.store.deleteDocument(`testCommunities/${communityId}`);
       report.deletedDocsCount++;
     }
   }
 
   report.status = report.failedUids.length === 0 ? "COMPLETED" : "PARTIAL_FAILURE";
   report.updatedAtMs = Date.now();
-  await params.backend.setDocument(`testDeletionJobs/${report.jobId}`, {
+  await params.store.setDocument(`testDeletionJobs/${report.jobId}`, {
     ...report,
-    updatedAt: fsTimestamp(report.updatedAtMs),
+    updatedAt: communityTimestamp(report.updatedAtMs),
   });
 
   return report;

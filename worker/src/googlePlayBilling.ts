@@ -166,7 +166,7 @@ export interface PurchaseTokenStore {
 
 /**
  * In-memory atomic check-and-set store used in Phase 1 unit tests and single-isolate checks.
- * Phase 2 layers a Firestore-backed transactional PurchaseTokenStore behind the same interface.
+ * Phase 2 layers a durable D1-backed transactional PurchaseTokenStore behind the same interface.
  */
 export class InMemoryPurchaseTokenStore implements PurchaseTokenStore {
   private readonly claims = new Map<string, PurchaseTokenClaimRecord>();

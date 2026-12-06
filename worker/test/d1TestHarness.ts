@@ -4,7 +4,10 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import type { D1DatabaseLike, D1ExecResultLike, D1PreparedStatementLike, D1ResultLike } from "../src/types.ts";
 
-const SCHEMA_SQL_PATH = resolve(dirname(fileURLToPath(import.meta.url)), "../migrations/0001_social_schema.sql");
+const MIGRATIONS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../migrations");
+const SCHEMA_SQL_PATHS = ["0001_social_schema.sql", "0002_test_community_documents.sql", "0003_admin_users.sql"].map((file) =>
+  resolve(MIGRATIONS_DIR, file)
+);
 
 function toSqliteValues(values: unknown[]): unknown[] {
   return values.map((v) => {
@@ -68,8 +71,9 @@ export class SqliteD1Database implements D1DatabaseLike {
 
   constructor() {
     this.sqlite = new DatabaseSync(":memory:");
-    const schemaSql = readFileSync(SCHEMA_SQL_PATH, "utf8");
-    this.sqlite.exec(schemaSql);
+    for (const schemaPath of SCHEMA_SQL_PATHS) {
+      this.sqlite.exec(readFileSync(schemaPath, "utf8"));
+    }
   }
 
   prepare(query: string): D1PreparedStatementLike {

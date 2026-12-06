@@ -87,7 +87,6 @@ export interface Env {
   KINDRED_PRIVATE?: R2BucketLike;
   FEED_KV?: KVNamespaceLike;
   FIREBASE_PROJECT_ID: string;
-  FIRESTORE_DATABASE_ID?: string;
   ADMIN_EMAILS?: string;
   CLOUDINARY_CLOUD_NAME?: string;
   CLOUDINARY_API_KEY?: string;
@@ -98,6 +97,9 @@ export interface Env {
   GOOGLE_SERVICE_ACCOUNT_JSON?: string;
   GOOGLE_SERVICE_ACCOUNT_EMAIL?: string;
   GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY?: string;
+  GOOGLE_PLAY_PACKAGE_NAME?: string;
+  GOOGLE_PLAY_ALLOWED_BASE_PLANS_JSON?: string;
+  GOOGLE_PLAY_ALLOW_TEST_PURCHASES?: string;
 }
 
 export interface ScheduledControllerLike {

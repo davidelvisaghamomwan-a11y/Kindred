@@ -1,4 +1,3 @@
-import { DEFAULT_ADMIN_EMAIL } from "./firebaseAdmin.ts";
 import { HttpError } from "./types.ts";
 import type { D1DatabaseLike, Env } from "./types.ts";
 import { classifyObjectKey, sanitizeObjectKey } from "./validation.ts";
@@ -158,17 +157,6 @@ export function normalizeUsername(raw: unknown): string {
     );
   }
   return clean;
-}
-
-export function isAdminEmail(email: string | undefined, env: Env): boolean {
-  const clean = (email ?? "").trim().toLowerCase();
-  if (!clean) return false;
-  const configured = (env.ADMIN_EMAILS ?? "")
-    .split(",")
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
-  const allowed = configured.length > 0 ? configured : [DEFAULT_ADMIN_EMAIL.toLowerCase()];
-  return allowed.includes(clean);
 }
 
 export function requireValidId(raw: string, fieldName: string = "id"): string {
