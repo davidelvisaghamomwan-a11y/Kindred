@@ -673,3 +673,28 @@ test("Story overlays persist, expired stories stay in the private archive, and o
   const archivedStories = ((await archive.json()) as { stories: Array<{ id: string }> }).stories;
   assert.equal(archivedStories.some((s) => s.id === "story_expired"), true);
 });
+
+test("Feed still loads when a legacy D1 database is missing content_likes/content_saves", async () => {
+  const keys = await generateRsaKeys();
+  const nowSec = 1_760_000_000;
+  const nowMs = nowSec * 1000;
+  const aliceJwt = await signUserJwt(keys.privateKey, "alice", "alice@kindred.test", nowSec);
+  const deps = { overrideKeyByKid: async () => keys.publicKey, nowSec: () => nowSec, nowMs: () => nowMs };
+  const { env } = createD1Env();
+
+  await env.DB!.exec(`
+    DROP TABLE IF EXISTS content_likes;
+    DROP TABLE IF EXISTS content_saves;
+  `);
+
+  const res = await handleRequest(
+    new Request("https://kindred-media-api.example.workers.dev/api/v1/posts", {
+      headers: { Authorization: `Bearer ${aliceJwt}` },
+    }),
+    env,
+    deps
+  );
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { posts: unknown[] };
+  assert.deepEqual(body.posts, []);
+});
