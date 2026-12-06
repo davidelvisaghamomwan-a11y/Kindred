@@ -962,15 +962,7 @@ data class ProfileVerificationRecord(
     val selfieStoragePath: String? = null,
     val selfieCaptured: Boolean = false,
     val selfieCapturedAt: Timestamp? = null,
-    val planId: String = "",
-    val planTitle: String = "",
-    val planPriceDisplay: String = "",
-    val billingProductId: String = "",
-    val billingPurchaseToken: String = "",
-    val billingOrderId: String = "",
-    val paymentStatus: String = "NONE",
     val verificationStatus: String = "UNVERIFIED",
-    val paidUntilMs: Long = 0L,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     val isFullyVerified: Boolean
