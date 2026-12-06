@@ -80,3 +80,15 @@ test("MATCHES_AND_FRIENDS visibility allows followers, friends and matches", () 
 test("Unknown profile visibility values fail closed", () => {
   assert.equal(profileVisibilityAllowed("UNKNOWN", true, true, true), false);
 });
+
+test("moderators and administrators retain visibility to restricted profile sections", () => {
+  assert.equal(profileVisibilityAllowed("FOLLOWERS_ONLY", false, false, false, true), true);
+  assert.equal(profileVisibilityAllowed("FRIENDS_ONLY", false, false, false, true), true);
+  assert.equal(profileVisibilityAllowed("MATCHES_AND_FRIENDS", false, false, false, true), true);
+});
+
+test("ordinary users do not receive staff visibility bypass", () => {
+  assert.equal(profileVisibilityAllowed("FOLLOWERS_ONLY", false, false, false, false), false);
+  assert.equal(profileVisibilityAllowed("FRIENDS_ONLY", false, false, false, false), false);
+  assert.equal(profileVisibilityAllowed("MATCHES_AND_FRIENDS", false, false, false, false), false);
+});
