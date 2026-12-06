@@ -119,6 +119,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish Direct APK Release
+        if: github.ref == 'refs/heads/main'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
