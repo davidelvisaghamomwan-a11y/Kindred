@@ -122,6 +122,18 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
     const author = parseObject(authorRow.payload);
     if (author.suspended === true) throw new HttpError(403, "ACCOUNT_SUSPENDED", "This account cannot publish posts.");
     const payload = safePostPayload(body, author);
+    const allowedMediaPrefixes = [
+      `users/${user.uid}/feed_posts/`,
+      `users/${user.uid}/reels/`,
+    ];
+    const mediaKeys = [
+      ...(typeof payload.mediaStoragePath === "string" ? [payload.mediaStoragePath] : []),
+      ...(Array.isArray(payload.mediaStoragePaths) ? payload.mediaStoragePaths as string[] : []),
+      ...(typeof payload.thumbnailStoragePath === "string" ? [payload.thumbnailStoragePath] : []),
+    ];
+    if (mediaKeys.some(key => !allowedMediaPrefixes.some(prefix => key.startsWith(prefix)))) {
+      throw new HttpError(403, "MEDIA_NOT_OWNED", "Post media must belong to your own feed or reel storage folder.");
+    }
     payload.userId = user.uid;
     payload.authorId = user.uid;
     const id = crypto.randomUUID();
