@@ -2204,6 +2204,25 @@ class SocialAndMediaRepository(
         }
     }
 
+    fun observeStoryComments(storyId: String, viewerUid: String): Flow<List<FeedComment>> {
+        val cleanStoryId = storyId.trim()
+        if (cleanStoryId.isBlank() || viewerUid.isBlank()) return flowOf(emptyList())
+        val path = "stories/$cleanStoryId/comments"
+        return flow {
+            emitAll(
+                db.collection("stories")
+                    .document(cleanStoryId)
+                    .collection("comments")
+                    .snapshots()
+                    .map { snap ->
+                        snap.toObjectsSafe<FeedComment>()
+                            .sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                    }
+                    .catch { handleStreamError(it, OperationType.LIST, path, viewerUid) }
+            )
+        }
+    }
+
     fun observePostComments(postId: String, viewerUid: String): Flow<List<FeedComment>> {
         if (postId.isBlank() || viewerUid.isBlank()) return flowOf(emptyList())
         val path = "feedPosts/$postId/comments"
@@ -2559,6 +2578,48 @@ class SocialAndMediaRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addStoryComment(
+        storyId: String,
+        authorProfile: PublicProfile?,
+        fallbackName: String?,
+        text: String
+    ): Result<String> {
+        val cleanStoryId = storyId.trim()
+        val cleanText = text.trim().take(500)
+        if (cleanStoryId.isBlank()) return Result.failure(IllegalArgumentException("Story ID is missing."))
+        if (cleanText.isBlank()) return Result.failure(IllegalArgumentException("Comment cannot be empty."))
+        var docPath = "stories/$cleanStoryId/comments"
+        return try {
+            val uid = requireUserId()
+            val storyRef = db.collection("stories").document(cleanStoryId)
+            val storySnapshot = storyRef.get(Source.SERVER).await()
+            if (!storySnapshot.exists()) throw IllegalStateException("This story is no longer available.")
+            val expiresAtMs = storySnapshot.getLong("expiresAtMs") ?: 0L
+            if (expiresAtMs > 0L && expiresAtMs <= System.currentTimeMillis()) {
+                throw IllegalStateException("This story has expired.")
+            }
+            val commentRef = storyRef.collection("comments").document()
+            docPath = commentRef.path
+            val payload = mutableMapOf<String, Any>(
+                "postId" to cleanStoryId,
+                "userId" to uid,
+                "authorName" to (authorProfile?.displayName ?: fallbackName ?: "Kindred Member").take(40),
+                "text" to cleanText,
+                "likedByUids" to emptyList<String>(),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            val authorPhoto = authorProfile?.allProfilePhotos()?.firstOrNull()
+            if (!authorPhoto.isNullOrBlank() && authorPhoto.length <= 180_000) payload["authorPhoto"] = authorPhoto
+            commentRef.set(payload).await()
+            Result.success(commentRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
             Result.failure(e)
         }
     }
