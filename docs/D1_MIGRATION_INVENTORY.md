@@ -272,3 +272,13 @@ The first Worker CI run exposed two Firestore query-shape type errors in `feedWo
 - `worker/scripts/apply-d1-schema.sh` is a manual, guarded operation only. It pins the database name and expected D1 ID, verifies both against `worker/wrangler.toml`, and requires two explicit confirmation environment variables before any `--remote` command.
 - CI checks shell syntax and verifies the script exits before invoking Wrangler when either confirmation is absent.
 - The script has not been run against the remote database. No D1 tables have been applied to the live database by this migration work.
+
+## Live Cloudflare D1 schema application checkpoint (2026-12-06)
+
+- Verified the connected Cloudflare account contains the existing `kindred-social-db` database (ID `6ec765cf-65e9-404c-8141-9842b50e3308`, EU jurisdiction) and the existing `kindred-media-api` Worker is bound to it as `DB`.
+- Generated a pre-change D1 SQL export. At that time the database had zero application tables, so there were no D1 records to preserve; the export URL is temporary and is not treated as a durable user-data backup.
+- Applied `worker/migrations/0001_social_schema.sql` directly through the authenticated Cloudflare D1 API. The D1 query API confirmed each statement succeeded.
+- Verified the resulting schema contains the expected social tables (including users, public_profiles, private_users, follows, blocks, posts, comments, stories, matches, messages, notifications, moderators and admins). D1 reports zero rows in users, public_profiles, posts and stories; this is an empty destination schema, not a completed data migration.
+- Verified the Worker settings still contain the existing Firebase project/database configuration and a configured Google service-account secret binding. Firebase Authentication remains the app's identity/login provider; this migration does not replace Firebase Auth or migrate passwords.
+- The latest migration-branch APK workflow run for commit `61b9c6a5fe0607df7d682e428b15d5e9fb87b767` completed successfully: APK build and unit tests passed.
+- Firestore export, R2 media transfer where required, D1 import, record-count parity checks, and repository cutover are still outstanding. Firestore has not been modified or deleted. Do not enable D1-backed production reads/writes until these checks pass.
