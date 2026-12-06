@@ -1098,38 +1098,68 @@ fun StoryViewerDialog(
                     .testTag("story_bottom_controls_bar")
             ) {
                 if (isOwner) {
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        contentAlignment = Alignment.Center
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .clickable { showViewerListSheet = true }
+                            .testTag("story_viewer_list_trigger"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = Color.White.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clickable { showViewerListSheet = true }
-                                .testTag("story_viewer_list_trigger")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    Icons.Filled.Visibility,
-                                    contentDescription = "Viewers",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                            Text(
+                                text = "Viewed by",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Filled.Visibility, contentDescription = "Viewers", tint = Color.White, modifier = Modifier.size(17.dp))
                                 Text(
-                                    text = "${story.viewerUids.size} ${if (story.viewerUids.size == 1) "viewer" else "viewers"}",
+                                    text = "${story.viewerUids.size} ${if (story.viewerUids.size == 1) "viewer" else "viewers"} · See all",
                                     color = Color.White,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold
+                                    style = MaterialTheme.typography.labelMedium
                                 )
+                            }
+                        }
+                        if (story.viewerUids.isEmpty()) {
+                            Text("No views yet", color = Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.labelSmall)
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                story.viewerUids.takeLast(5).reversed().forEach { viewerUid ->
+                                    val viewerProfile = profilesByUid[viewerUid]
+                                    val viewerName = viewerProfile?.displayName?.takeIf { it.isNotBlank() }
+                                        ?: if (viewerUid == currentUserId) "You" else "Member"
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                        modifier = Modifier.width(54.dp)
+                                    ) {
+                                        ProfileAvatarImage(
+                                            photoDataUrl = viewerProfile?.activeProfilePhotoUrl() ?: viewerProfile?.photoDataUrl,
+                                            displayName = viewerName,
+                                            seed = viewerUid,
+                                            modifier = Modifier.size(36.dp),
+                                            shape = CircleShape,
+                                            initialsFontSizeSp = 13
+                                        )
+                                        Text(
+                                            text = viewerName,
+                                            color = Color.White.copy(alpha = 0.9f),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
