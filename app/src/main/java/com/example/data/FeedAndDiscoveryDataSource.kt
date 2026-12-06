@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.util.Log
+import com.example.BuildConfig
 import com.example.model.FeedPost
 import com.example.model.PublicProfile
 import com.example.model.VideoPost
@@ -121,12 +122,19 @@ internal fun parseD1ReelsPayload(
     }
 }
 
+internal fun shouldUseD1FeedOffload(debugBuild: Boolean, workerUrlConfigured: Boolean): Boolean =
+    debugBuild && workerUrlConfigured
+
 object FeedAndDiscoveryConfig {
     /**
-     * Feature flag for authenticated D1 feed/reel reads. Keep disabled until the D1 data
-     * import and repository parity checks are complete; Firestore remains the safe fallback.
+     * First migration stage: use authenticated D1 feed/reel reads only in debug builds.
+     * Release builds remain on Firestore until the feed is validated in the installed app.
+     * A missing Worker URL also keeps the D1 path disabled.
      */
-    var useCloudflareFeedOffload: Boolean = false
+    var useCloudflareFeedOffload: Boolean = shouldUseD1FeedOffload(
+        debugBuild = BuildConfig.DEBUG,
+        workerUrlConfigured = KindredMediaConfig.isConfiguredWorkerUrl()
+    )
 }
 
 interface FeedAndDiscoveryDataSource {
