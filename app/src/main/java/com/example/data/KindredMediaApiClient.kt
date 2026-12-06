@@ -211,6 +211,27 @@ class KindredMediaApiClient(
         return d1Request("/v1/posts$query", "GET", null, timeoutMs)
     }
 
+    suspend fun fetchD1Reels(
+        limit: Int = 20,
+        before: String? = null,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        val query = buildString {
+            append("?limit=")
+            append(limit.coerceIn(1, 50))
+            if (!before.isNullOrBlank()) {
+                append("&before=")
+                append(URLEncoder.encode(before, "UTF-8"))
+            }
+        }
+        return d1Request("/v1/reels$query", "GET", null, timeoutMs)
+    }
+
+    suspend fun createD1Reel(
+        reel: JSONObject,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> = d1Request("/v1/reels", "POST", reel, timeoutMs)
+
     suspend fun createD1Post(
         post: JSONObject,
         timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
