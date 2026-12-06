@@ -15,11 +15,9 @@ class FeedAndDiscoveryDataSourceTest {
 
 
     @Test
-    fun d1FeedOffloadIsEnabledOnlyForDebugBuildsWithWorkerUrl() {
-        assertTrue(shouldUseD1FeedOffload(debugBuild = true, workerUrlConfigured = true))
-        assertFalse(shouldUseD1FeedOffload(debugBuild = false, workerUrlConfigured = true))
-        assertFalse(shouldUseD1FeedOffload(debugBuild = true, workerUrlConfigured = false))
-        assertFalse(shouldUseD1FeedOffload(debugBuild = false, workerUrlConfigured = false))
+    fun d1FeedOffloadIsEnabledWheneverWorkerUrlIsConfigured() {
+        assertTrue(shouldUseD1FeedOffload(workerUrlConfigured = true))
+        assertFalse(shouldUseD1FeedOffload(workerUrlConfigured = false))
     }
 
     @Test
