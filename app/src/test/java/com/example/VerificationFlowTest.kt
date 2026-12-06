@@ -16,6 +16,7 @@ import androidx.compose.ui.test.printToString
 import androidx.compose.ui.unit.dp
 import com.example.model.VerificationBadgeTier
 import com.example.model.ProfileVerificationRecord
+import com.example.model.GiftWalletUiState
 import com.example.model.PublicProfile
 import com.example.ui.screens.AdminDashboardScreen
 import com.example.ui.screens.ProfileScreen
@@ -174,6 +175,7 @@ class VerificationFlowTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("user_detail_header_verified_badge").assertIsDisplayed()
         composeTestRule.onNodeWithTag("user_detail_name_verified_badge").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("user_detail_gift_button").assertIsDisplayed()
     }
 
     @Test
@@ -193,7 +195,8 @@ class VerificationFlowTest {
                         currentUserId = "me_verified",
                         userEmail = "alex@example.com",
                         defaultDisplayName = "Alex",
-                        myProfile = verifiedSelf
+                        myProfile = verifiedSelf,
+                        giftWallet = GiftWalletUiState(giftBalance = 42L)
                     )
                 }
             }
@@ -202,6 +205,7 @@ class VerificationFlowTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("profile_header_verified_badge", useUnmergedTree = true).assertExists()
         composeTestRule.onNodeWithTag("profile_bio_verified_badge").assertExists()
+        composeTestRule.onNodeWithTag("profile_gift_balance_card").assertExists()
     }
 
     @Test
@@ -213,15 +217,14 @@ class VerificationFlowTest {
         val member = PublicProfile(
             userId = "member_99",
             displayName = "Elena Vance",
-            isVerified = false
+            isVerified = false,
+            verifiedTier = "BLUE_QUARTERLY"
         )
         val record = ProfileVerificationRecord(
             userId = "member_99",
             phoneNumberMasked = "+44 •••• 1122",
             phoneVerified = true,
             selfieCaptured = true,
-            planId = "quarterly_blue",
-            planTitle = "Quarterly Plus",
             verificationStatus = "IN_PROGRESS"
         )
 
