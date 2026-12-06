@@ -172,7 +172,10 @@ class CloudflareWorkerFeedDataSource(
                         socialRepo?.submitExternalRefreshedFeedPosts(posts)
                         Result.success(posts)
                     } else {
-                        fallbackSource.fetchFeedPosts(viewerUid)
+                        // An empty D1 page is a valid result, not a signal to download the
+                        // same feed from Firestore. This avoids duplicate full-feed reads
+                        // after the D1 import is verified and the offload flag is enabled.
+                        Result.success(emptyList())
                     }
                 },
                 onFailure = {
@@ -199,7 +202,9 @@ class CloudflareWorkerFeedDataSource(
                         socialRepo?.submitExternalRefreshedVideoFeed(reels)
                         Result.success(reels)
                     } else {
-                        fallbackSource.fetchVideoFeed(viewerUid)
+                        // An empty D1 page is authoritative once feed offload is enabled.
+                        // Do not turn an empty result into another Firestore collection read.
+                        Result.success(emptyList())
                     }
                 },
                 onFailure = {
