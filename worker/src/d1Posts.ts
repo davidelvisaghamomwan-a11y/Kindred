@@ -153,6 +153,8 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
   if (path === collectionPath && method === "GET") {
     const rawLimit = Number(url.searchParams.get("limit") ?? 20);
     const limit = Math.max(1, Math.min(50, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 20));
+    const authorUid = url.searchParams.get("authorUid")?.trim() || null;
+    if (authorUid && authorUid.length > 128) throw new HttpError(400, "INVALID_AUTHOR", "Invalid author identifier.");
     const rawCursor = url.searchParams.get("before");
     if (rawCursor && rawCursor.length > 256) throw new HttpError(400, "INVALID_CURSOR", "Invalid feed cursor.");
     let cursorAt: string | null = null;
@@ -163,9 +165,10 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
       cursorAt = rawCursor.slice(0, separator);
       cursorId = rawCursor.slice(separator + 1);
     }
+    const authorFilter = authorUid ? "author_uid=? AND " : "";
     const rows = await db.prepare(
-      `SELECT id,author_uid,test_community_id,created_at,payload FROM posts WHERE ${isReelRoute ? "media_type='VIDEO' AND " : ""}(? IS NULL OR created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC,id DESC LIMIT ?`
-    ).bind(cursorAt, cursorAt, cursorAt, cursorId, limit + 1).all<{id:string;author_uid:string;test_community_id:string|null;created_at:string;payload:string}>();
+      `SELECT id,author_uid,test_community_id,created_at,payload FROM posts WHERE ${isReelRoute ? "media_type='VIDEO' AND " : ""}${authorFilter}(? IS NULL OR created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC,id DESC LIMIT ?`
+    ).bind(...(authorUid ? [authorUid] : []), cursorAt, cursorAt, cursorAt, cursorId, limit + 1).all<{id:string;author_uid:string;test_community_id:string|null;created_at:string;payload:string}>();
     const posts = [];
     for (const row of rows.results.slice(0, limit)) {
       if (!await canReadPost(db, user.uid, row, isStaff)) continue;
@@ -188,6 +191,13 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
     .first<{id:string;author_uid:string;test_community_id:string|null;created_at:string;payload:string}>();
   if (!post) throw new HttpError(404, "NOT_FOUND", "Post not found.");
   if (!await canReadPost(db, user.uid, post, isStaff)) throw new HttpError(404, "NOT_FOUND", "Post not found.");
+
+  if (!action && method === "GET") {
+    const liked = await db.prepare("SELECT 1 FROM post_likes WHERE post_id=? AND user_uid=?").bind(postId,user.uid).first();
+    const saved = await db.prepare("SELECT 1 FROM post_saves WHERE post_id=? AND user_uid=?").bind(postId,user.uid).first();
+    const count = await db.prepare("SELECT COUNT(*) AS count FROM post_likes WHERE post_id=?").bind(postId).first<{count:number}>();
+    return json({ ok: true, [isReelRoute ? "reel" : "post"]: { id: post.id, ...parseObject(post.payload), likedByMe: Boolean(liked), savedByMe: Boolean(saved), likesCount: Number(count?.count ?? 0), createdAt: post.created_at } });
+  }
 
   if (!action && method === "DELETE") {
     if (post.author_uid !== user.uid && !isStaff) throw new HttpError(403, "FORBIDDEN", "Only the post owner or authorised staff can remove this post.");
