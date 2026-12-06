@@ -224,3 +224,16 @@ The first Worker CI run exposed two Firestore query-shape type errors in `feedWo
 - Post and comment likes/saves are normalized into relation tables. Moderator removals write the admin activity log and moderation notice tables.
 - Android `KindredMediaApiClient` now has authenticated adapters and client tests for feed retrieval, create, like, save, comments, and deletion. These methods are not yet wired into the production repositories; Firestore remains the active fallback.
 - Required next validation before enabling: apply the migration only to a non-production D1 test database, run route-level integration tests with realistic D1 fixtures, verify media authorization and moderator audit behaviour, then compare Android model rendering and repository behaviour. Do not flip the feed feature flag or migrate live traffic yet.
+
+## D1 stories API stage (staged; Android repositories not switched)
+
+- Added authenticated story creation/listing, view recording, likes, and owner/staff deletion using the existing `stories`, `story_views`, and `story_likes` D1 tables.
+- Story expiry is assigned server-side at 24 hours; expired stories are excluded from reads. The creator's initial view is recorded in the normalized view table.
+- Story media and thumbnails must exist in the public R2 bucket and use the authenticated owner's `users/{uid}/stories/` key prefix. Inline media payloads and external URLs are not accepted as media references.
+- Reads enforce block relationships, private/non-discoverable profile follower access, test-community membership, and moderator/admin access. Staff removals are audited and create a moderation notice.
+- Android `KindredMediaApiClient` has authenticated methods for listing, creating, viewing, liking, and deleting stories. The current Android story repository still uses Firestore until a parity-tested adapter is wired.
+- Expired-story R2 cleanup and story highlights migration remain separate work; do not remove Firestore stories or media before export/import verification.
+
+## APK release workflow safety
+
+- The migration branch's APK workflow now publishes GitHub Releases only when `github.ref == refs/heads/main`. Migration-branch builds can still build APK artifacts for validation, but cannot intentionally replace the public latest release after this workflow change is active.
