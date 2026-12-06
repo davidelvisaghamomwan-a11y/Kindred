@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { d1PostVisibilityAllowed, isD1PostMediaOwnedBy, isValidD1PostStorageKey } from "../src/d1Posts.ts";
+import { d1PostVisibilityAllowed, isD1PostMediaOwnedBy, isValidD1PostStorageKey, parseD1PostCursor } from "../src/d1Posts.ts";
 
 test("public post visibility permits signed-in viewers", () => {
   assert.equal(d1PostVisibilityAllowed("EVERYONE", false), true);
@@ -36,4 +36,17 @@ test("post media references must belong to the authenticated owner's feed or ree
   assert.equal(isD1PostMediaOwnedBy("u1", "users/u1/reels/r1.mp4"), true);
   assert.equal(isD1PostMediaOwnedBy("u1", "users/u2/feed_posts/p1.jpg"), false);
   assert.equal(isD1PostMediaOwnedBy("u1", "users/u1/verification/selfie.jpg"), false);
+});
+
+test("D1 feed cursors preserve timestamp and ID for stable pagination", () => {
+  assert.deepEqual(parseD1PostCursor("2026-12-06T00:00:00.000Z|post-9"), {
+    createdAt: "2026-12-06T00:00:00.000Z",
+    id: "post-9",
+  });
+  assert.deepEqual(parseD1PostCursor(null), { createdAt: null, id: null });
+});
+
+test("D1 feed cursors reject malformed or oversized values", () => {
+  assert.throws(() => parseD1PostCursor("missing-id"));
+  assert.throws(() => parseD1PostCursor("x".repeat(257)));
 });
