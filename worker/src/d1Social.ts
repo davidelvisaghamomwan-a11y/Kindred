@@ -1,0 +1,54 @@
+import { extractBearerToken, verifyFirebaseIdToken } from "./firebaseAuth.ts";
+import { HttpError } from "./types.ts";
+import type { Env, VerifiedFirebaseUser } from "./types.ts";
+
+interface AuthDeps { nowMs: number; nowSec?: number; fetcher?: typeof fetch; overrideKeyByKid?: (kid: string) => Promise<CryptoKey | null>; }
+const FIELDS = ["displayName","age","dateOfBirth","gender","bio","cityLabel","country","coarseLatitude","coarseLongitude","geohash","geohash3","geohash4","interests","photoDataUrl","photoStoragePath","profilePhotos","photoStoragePaths","avatarSeed","discoverable","profileCompleted","suspended","hideOnlineStatus","photosVisibility","videosVisibility","infoVisibility","username","usernameChangeMonth","usernameChangesInMonth","pronouns","profileLink","pageInfo","category","isVerified","verifiedTier","isTestAccount","testCommunityId","pinnedPostIds"];
+function reply(body: unknown, status=200) { return new Response(JSON.stringify(body), {status,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}}); }
+async function auth(request: Request, env: Env, deps: AuthDeps): Promise<VerifiedFirebaseUser> {
+ if (!env.FIREBASE_PROJECT_ID?.trim()) throw new HttpError(500,"SERVER_MISCONFIGURED","Firebase project is not configured.");
+ return verifyFirebaseIdToken(extractBearerToken(request),{projectId:env.FIREBASE_PROJECT_ID,nowSec:deps.nowSec,fetcher:deps.fetcher,overrideKeyByKid:deps.overrideKeyByKid});
+}
+function allowed(level: unknown, follower: boolean, friend: boolean): boolean {
+ const v=typeof level==="string"?level:"EVERYONE";
+ if(v==="EVERYONE") return true; if(v==="FOLLOWERS_ONLY") return follower;
+ if(v==="FRIENDS_ONLY"||v==="MATCHES_AND_FRIENDS") return friend; return false;
+}
+export async function handleD1ProfileRequest(request: Request, env: Env, deps: AuthDeps): Promise<Response> {
+ if(!env.DB) throw new HttpError(503,"D1_NOT_CONFIGURED","D1 database binding DB is not available.");
+ const user=await auth(request,env,deps), url=new URL(request.url), method=request.method.toUpperCase();
+ if(method==="PUT" && url.pathname==="/v1/profile/me") {
+  const body=await request.json().catch(()=>null) as Record<string,unknown>|null;
+  if(!body||typeof body!=="object"||Array.isArray(body)) throw new HttpError(400,"INVALID_BODY","A profile object is required.");
+  const profile:Record<string,unknown>={}; for(const key of FIELDS) if(body[key]!==undefined) profile[key]=body[key];
+  const now=new Date(deps.nowMs).toISOString(), username=typeof profile.username==="string"?profile.username.trim().toLowerCase():"";
+  if(username && !/^[a-z0-9._]{3,30}$/.test(username)) throw new HttpError(400,"INVALID_USERNAME","Username must be 3–30 characters using letters, numbers, dots or underscores.");
+  const stmts=[
+   env.DB.prepare("INSERT INTO users(uid,email,created_at,updated_at) VALUES(?,?,?,?) ON CONFLICT(uid) DO UPDATE SET email=COALESCE(excluded.email,users.email),updated_at=excluded.updated_at").bind(user.uid,user.email??null,now,now),
+   env.DB.prepare("INSERT INTO public_profiles(uid,username,discoverable,suspended,photos_visibility,videos_visibility,info_visibility,geohash,geohash3,geohash4,test_community_id,payload,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET username=excluded.username,discoverable=excluded.discoverable,suspended=excluded.suspended,photos_visibility=excluded.photos_visibility,videos_visibility=excluded.videos_visibility,info_visibility=excluded.info_visibility,geohash=excluded.geohash,geohash3=excluded.geohash3,geohash4=excluded.geohash4,test_community_id=excluded.test_community_id,payload=excluded.payload,updated_at=excluded.updated_at").bind(user.uid,username||null,profile.discoverable===false?0:1,profile.suspended===true?1:0,profile.photosVisibility??"EVERYONE",profile.videosVisibility??"EVERYONE",profile.infoVisibility??"EVERYONE",profile.geohash??null,profile.geohash3??null,profile.geohash4??null,profile.testCommunityId??null,JSON.stringify(profile),now,now),
+   env.DB.prepare("DELETE FROM usernames WHERE uid=?").bind(user.uid)
+  ];
+  if(username) stmts.push(env.DB.prepare("INSERT INTO usernames(username,uid,created_at) VALUES(?,?,?)").bind(username,user.uid,now));
+  try { await env.DB.batch(stmts); } catch(e) { if(e instanceof Error && /unique|constraint/i.test(e.message)) throw new HttpError(409,"USERNAME_TAKEN","That username is already in use."); throw e; }
+  return reply({ok:true,uid:user.uid,profile});
+ }
+ const prefix="/v1/profile/", target= url.pathname.startsWith(prefix)?decodeURIComponent(url.pathname.slice(prefix.length)):"";
+ if(method!=="GET"||!target||target.includes("/")) throw new HttpError(404,"NOT_FOUND","Profile route not found.");
+ if(target.length>128) throw new HttpError(400,"INVALID_UID","Invalid profile identifier.");
+ const blocked=await env.DB.prepare("SELECT 1 FROM blocks WHERE (blocker_uid=? AND blocked_uid=?) OR (blocker_uid=? AND blocked_uid=?) LIMIT 1").bind(user.uid,target,target,user.uid).first();
+ if(blocked) throw new HttpError(404,"NOT_FOUND","Profile not found.");
+ const row=await env.DB.prepare("SELECT payload,discoverable,suspended,photos_visibility,videos_visibility,info_visibility FROM public_profiles WHERE uid=?").bind(target).first<Record<string,unknown>>();
+ if(!row||row.suspended===1) throw new HttpError(404,"NOT_FOUND","Profile not found.");
+ const follower=await env.DB.prepare("SELECT 1 FROM follows WHERE follower_uid=? AND following_uid=?").bind(user.uid,target).first();
+ const friend=await env.DB.prepare("SELECT 1 FROM friendships WHERE (user_a=? AND user_b=?) OR (user_a=? AND user_b=?)").bind(user.uid,target,target,user.uid).first();
+ const owner=user.uid===target, isFollower=Boolean(follower)||owner, isFriend=Boolean(friend)||owner;
+ if(!owner&&row.discoverable===0&&!isFollower) throw new HttpError(404,"NOT_FOUND","Profile not found.");
+ let profile:Record<string,unknown>; try { profile=JSON.parse(String(row.payload??"{}")); } catch { throw new HttpError(500,"PROFILE_DATA_INVALID","Stored profile data is invalid."); }
+ if(!owner) {
+  if(!allowed(row.info_visibility,isFollower,isFriend)) for(const k of ["bio","age","dateOfBirth","gender","cityLabel","country","interests","pronouns","pageInfo","category"]) delete profile[k];
+  if(!allowed(row.photos_visibility,isFollower,isFriend)) for(const k of ["photoDataUrl","photoStoragePath","profilePhotos","photoStoragePaths"]) delete profile[k];
+  if(!allowed(row.videos_visibility,isFollower,isFriend)) profile.videos=[];
+  for(const k of ["exactLatitude","exactLongitude","email","privateUser","password","authToken"]) delete profile[k];
+ }
+ return reply({ok:true,uid:target,profile,access:{isOwner:owner,isFollower,isFriend}});
+}
