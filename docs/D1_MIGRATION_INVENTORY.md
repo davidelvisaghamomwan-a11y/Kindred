@@ -10,7 +10,7 @@ Status: staged implementation in progress. This document records the source inve
 - The Android app still has extensive direct Firestore access in `KindredRepository`, `SocialAndMediaRepository`, matching services and the background service.
 - `FeedAndDiscoveryDataSource` currently defaults to Firestore; its Cloudflare feed flag is false by default.
 - The Worker exposes media/admin/test-community functionality and retains Firestore admin/backend code for existing features.
-- The Worker TypeScript `Env` interface and `wrangler.toml` now declare the optional D1 `DB` binding; authenticated profile routes are implemented, while the other social features still use their existing paths.
+- The Worker TypeScript `Env` interface and `wrangler.toml` declare the D1 `DB` binding. Authenticated profile, posts/reels, stories, and highlights handlers are present on the migration branch; coverage and Android repository integration remain incomplete.
 
 ## Firestore collection inventory
 
@@ -257,3 +257,12 @@ The first Worker CI run exposed two Firestore query-shape type errors in `feedWo
 - The legacy unauthenticated `/feed` and `/reels` snapshot calls were removed from the Android adapter. No viewer UID is sent as an authorization claim; the Worker derives it from the verified Firebase token.
 - D1 post, comment, and story responses now independently enforce photo and info section visibility for author metadata, in addition to private-account, block, and test-community checks. Moderators/admins retain the staff bypass.
 - Android unit tests are now blocking and run before any main-branch APK release. APK builds are limited to Android source/build configuration changes; Worker-only changes no longer queue redundant APK builds.
+
+
+## Latest continuation update
+
+- Added `worker/scripts/apply-d1-schema.sh` on this branch. It requires the explicit environment confirmation `CONFIRM_KINDRED_D1_SCHEMA=apply`, applies only `0001_social_schema.sql` to the named remote D1 database, then prints a core-table verification query.
+- The script is deliberately not run automatically: applying the remote schema requires an explicit operator approval and a verified Cloudflare session.
+- The D1 schema remains an empty-schema operation only. No Firestore export/import has been run, and no existing Firestore records have been changed or deleted.
+- D1 feed offload remains disabled by default in Android. Do not enable it until the D1 database has been populated and privacy/parity tests pass.
+- The migration branch remains separate from `main`; no production deployment or cutover is authorized by this update.
