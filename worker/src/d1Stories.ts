@@ -162,3 +162,26 @@ export async function handleD1StoryRequest(request: Request, env: Env, deps: Sto
   }
   throw new HttpError(405,"METHOD_NOT_ALLOWED","Method not allowed for this story route.");
 }
+
+/** Purges expired story rows and their owner-scoped public R2 media in bounded batches. */
+export async function purgeExpiredD1Stories(env: Env, nowMs: number, batchSize = 100): Promise<number> {
+  if (!env.DB) return 0;
+  const limit = Math.max(1, Math.min(250, Math.floor(batchSize)));
+  const rows = await env.DB.prepare(
+    "SELECT id,author_uid,payload FROM stories WHERE expires_at_ms<=? ORDER BY expires_at_ms ASC LIMIT ?"
+  ).bind(nowMs,limit).all<{id:string;author_uid:string;payload:string}>();
+  let purged = 0;
+  for (const row of rows.results) {
+    const payload = parse(row.payload);
+    const keys = [payload.mediaStoragePath,payload.thumbnailStoragePath]
+      .filter((key): key is string => isD1StoryStorageKey(row.author_uid,key));
+    try {
+      if (keys.length) await env.KINDRED_PUBLIC.delete(keys);
+      await env.DB.prepare("DELETE FROM stories WHERE id=? AND expires_at_ms<=?").bind(row.id,nowMs).run();
+      purged++;
+    } catch {
+      // Keep the expired row for the next scheduled retry if R2 cleanup fails.
+    }
+  }
+  return purged;
+}
