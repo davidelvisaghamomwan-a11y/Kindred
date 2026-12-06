@@ -73,6 +73,7 @@ test("highlight media references protect story R2 objects from expiry cleanup", 
             all: async () => ({
               results: [{
                 payload: JSON.stringify({
+                  coverStoragePath: "users/u1/stories/highlight_cover.jpg",
                   storyItems: [
                     { mediaStoragePath: "users/u1/stories/saved.jpg", thumbnailStoragePath: "users/u1/stories/saved_thumb.jpg" },
                   ],
@@ -87,4 +88,5 @@ test("highlight media references protect story R2 objects from expiry cleanup", 
   const keys = await getD1HighlightedStoryMediaKeys(db, "u1");
   assert.equal(keys.has("users/u1/stories/saved.jpg"), true);
   assert.equal(keys.has("users/u1/stories/saved_thumb.jpg"), true);
+  assert.equal(keys.has("users/u1/stories/highlight_cover.jpg"), true);
 });
