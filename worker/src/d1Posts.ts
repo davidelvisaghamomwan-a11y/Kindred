@@ -1,5 +1,6 @@
 import { extractBearerToken, verifyFirebaseIdToken } from "./firebaseAuth.ts";
 import { HttpError } from "./types.ts";
+import { profileVisibilityAllowed } from "./d1Social.ts";
 import type { Env, VerifiedFirebaseUser } from "./types.ts";
 
 interface PostDeps {
@@ -120,6 +121,31 @@ function parseObject(value: unknown): Record<string, unknown> {
   if (typeof value !== "string") return {};
   try { const parsed = JSON.parse(value); return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {}; } catch { return {}; }
 }
+export async function sanitizeD1AuthorFields(
+  db: D1Database,
+  viewerUid: string,
+  authorUid: string,
+  payload: Record<string, unknown>,
+  isStaff: boolean
+): Promise<Record<string, unknown>> {
+  if (viewerUid === authorUid || isStaff) return payload;
+  const profile = await db.prepare("SELECT photos_visibility,info_visibility FROM public_profiles WHERE uid=?")
+    .bind(authorUid).first<{photos_visibility:string;info_visibility:string}>();
+  if (!profile) return { ...payload, authorPhoto: null, authorCountry: null, authorCity: null };
+  const [follower,friend,match] = await Promise.all([
+    db.prepare("SELECT 1 FROM follows WHERE follower_uid=? AND following_uid=?").bind(viewerUid,authorUid).first(),
+    db.prepare("SELECT 1 FROM friendships WHERE (user_a=? AND user_b=?) OR (user_a=? AND user_b=?)").bind(viewerUid,authorUid,authorUid,viewerUid).first(),
+    db.prepare("SELECT 1 FROM match_participants a JOIN match_participants b ON a.match_id=b.match_id JOIN matches m ON m.id=a.match_id WHERE a.user_uid=? AND b.user_uid=? AND m.conversation_type='MATCH' LIMIT 1").bind(viewerUid,authorUid).first(),
+  ]);
+  const canSeePhotos = profileVisibilityAllowed(profile.photos_visibility,Boolean(follower),Boolean(friend),Boolean(match),isStaff);
+  const canSeeInfo = profileVisibilityAllowed(profile.info_visibility,Boolean(follower),Boolean(friend),Boolean(match),isStaff);
+  return {
+    ...payload,
+    authorPhoto: canSeePhotos ? payload.authorPhoto ?? null : null,
+    authorCountry: canSeeInfo ? payload.authorCountry ?? null : null,
+    authorCity: canSeeInfo ? payload.authorCity ?? null : null,
+  };
+}
 export async function handleD1PostRequest(request: Request, env: Env, deps: PostDeps): Promise<Response> {
   if (!env.DB) throw new HttpError(503, "D1_NOT_CONFIGURED", "D1 database binding DB is not available.");
   const user = await authenticate(request, env, deps);
@@ -182,7 +208,8 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
       const liked = await db.prepare("SELECT 1 FROM post_likes WHERE post_id=? AND user_uid=?").bind(row.id, user.uid).first();
       const saved = await db.prepare("SELECT 1 FROM post_saves WHERE post_id=? AND user_uid=?").bind(row.id, user.uid).first();
       const count = await db.prepare("SELECT COUNT(*) AS count FROM post_likes WHERE post_id=?").bind(row.id).first<{count:number}>();
-      posts.push({ id: row.id, ...parseObject(row.payload), likedByMe: Boolean(liked), savedByMe: Boolean(saved), likesCount: Number(count?.count ?? 0), createdAt: row.created_at });
+      const payload = await sanitizeD1AuthorFields(db,user.uid,row.author_uid,parseObject(row.payload),isStaff);
+      posts.push({ id: row.id, ...payload, likedByMe: Boolean(liked), savedByMe: Boolean(saved), likesCount: Number(count?.count ?? 0), createdAt: row.created_at });
     }
     return json({ ok: true, [isReelRoute ? "reels" : "posts"]: posts, nextCursor: rows.results.length > limit && rows.results[limit - 1] ? `${rows.results[limit - 1].created_at}|${rows.results[limit - 1].id}` : null });
   }
@@ -203,7 +230,8 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
     const liked = await db.prepare("SELECT 1 FROM post_likes WHERE post_id=? AND user_uid=?").bind(postId,user.uid).first();
     const saved = await db.prepare("SELECT 1 FROM post_saves WHERE post_id=? AND user_uid=?").bind(postId,user.uid).first();
     const count = await db.prepare("SELECT COUNT(*) AS count FROM post_likes WHERE post_id=?").bind(postId).first<{count:number}>();
-    return json({ ok: true, [isReelRoute ? "reel" : "post"]: { id: post.id, ...parseObject(post.payload), likedByMe: Boolean(liked), savedByMe: Boolean(saved), likesCount: Number(count?.count ?? 0), createdAt: post.created_at } });
+    const payload = await sanitizeD1AuthorFields(db,user.uid,post.author_uid,parseObject(post.payload),isStaff);
+    return json({ ok: true, [isReelRoute ? "reel" : "post"]: { id: post.id, ...payload, likedByMe: Boolean(liked), savedByMe: Boolean(saved), likesCount: Number(count?.count ?? 0), createdAt: post.created_at } });
   }
 
   if (!action && method === "DELETE") {
@@ -273,7 +301,8 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
       if (await blocked(db, user.uid, row.author_uid)) continue;
       const liked = await db.prepare("SELECT 1 FROM comment_likes WHERE comment_id=? AND user_uid=?").bind(row.id,user.uid).first();
       const likeCount = await db.prepare("SELECT COUNT(*) AS count FROM comment_likes WHERE comment_id=?").bind(row.id).first<{count:number}>();
-      comments.push({ id: row.id, ...parseObject(row.payload), likedByMe: Boolean(liked), likesCount: Number(likeCount?.count ?? 0), createdAt: row.created_at });
+      const payload = await sanitizeD1AuthorFields(db,user.uid,row.author_uid,parseObject(row.payload),isStaff);
+      comments.push({ id: row.id, ...payload, likedByMe: Boolean(liked), likesCount: Number(likeCount?.count ?? 0), createdAt: row.created_at });
     }
     return json({ ok: true, comments });
   }
