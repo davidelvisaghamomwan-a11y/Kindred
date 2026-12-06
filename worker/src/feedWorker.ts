@@ -79,7 +79,8 @@ export async function refreshFeedSnapshots(env: Env, backend: FirebaseAdminBacke
     const reelDocs = await backend.runQuery({
       collectionId: "videoPosts",
       limit: 30,
-      orderBy: [{ field: "createdAt", direction: "DESCENDING" }],
+      orderByField: "createdAt",
+      orderDirection: "DESCENDING",
     }).catch(() => [] as FirestoreDocument[]);
 
     const videoReels = reelDocs.map((doc) => ({
