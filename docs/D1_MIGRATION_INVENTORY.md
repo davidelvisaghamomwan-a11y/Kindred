@@ -387,3 +387,17 @@ The verification selfie previously found in the public bucket under a key prefix
 - Reconcile the migration branch with the 12 commits currently on `main`; no merge is authorized until overlapping changes are reviewed and CI is green.
 
 This live import was applied directly through the Cloudflare D1 API as an idempotent migration batch. The repository still needs a committed, resumable importer with an explicit reject ledger and automated parity tests before this operation is considered production-grade.
+
+
+### Video chunk reconstruction completed (2026-12-06)
+
+Four legacy video records with chunked media were reconstructed and moved to the public R2 bucket. Each source collection was sorted by `seq`, decoded, concatenated, and checked against both declared `chunkCount` and `mediaByteSize`. The uploaded object was downloaded again and its SHA-256 compared with the reconstructed source bytes before the D1 post payload was updated.
+
+| Post ID | Chunks | Bytes | R2 key |
+|---|---:|---:|---|
+| `7gTx0nkyO32jgUcnVc8S` | 2 | 1,274,440 | `users/znXADhtHG6V1UcxivCJyvzHh1tG3/feed_posts/7gTx0nkyO32jgUcnVc8S.mp4` |
+| `898GUwyilgR9MeLSjPLc` | 4 | 2,255,293 | `users/znXADhtHG6V1UcxivCJyvzHh1tG3/feed_posts/898GUwyilgR9MeLSjPLc.mp4` |
+| `LVjefxLMh8lzYVqC9UiT` | 16 | 9,975,307 | `users/ezOpq3YJX9S1iZMtuK72ekhP1783/feed_posts/LVjefxLMh8lzYVqC9UiT.mp4` |
+| `bkjhw70s6VXHVr6bxfLO` | 35 | 17,039,441 | `users/znXADhtHG6V1UcxivCJyvzHh1tG3/feed_posts/bkjhw70s6VXHVr6bxfLO.mp4` |
+
+Total reconstructed: 57 chunks / 30,544,481 bytes. The live `posts.payload` records now contain the verified `mediaStoragePath`, MIME type and byte size, with `mediaMigrationPending=false`. The original chunk documents remain in `firestore_document_archive` until the complete migration parity/rollback gate passes.
