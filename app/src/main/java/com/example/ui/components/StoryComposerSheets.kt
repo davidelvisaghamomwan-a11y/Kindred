@@ -26,6 +26,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
@@ -43,6 +45,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -207,9 +213,9 @@ internal fun StoryEffectsAndFiltersTray(
             }
         }
 
-        // Color filter presets row
+        // Circular effect bubbles with a label under each one (matches the story effects row)
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
@@ -217,20 +223,93 @@ internal fun StoryEffectsAndFiltersTray(
         ) {
             StoryFilterPreset.entries.forEach { preset ->
                 val selected = preset == selectedFilter
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (selected) Color.White else Color.White.copy(alpha = 0.14f),
+                val bubbleLabel = if (preset == StoryFilterPreset.NATURAL) "No effect" else preset.label
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
+                        .width(64.dp)
                         .clickable { onSelectFilter(preset) }
                         .testTag(preset.tag)
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(if (selected) 64.dp else 56.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .then(
+                                if (selected) Modifier.border(2.dp, Color.White, CircleShape) else Modifier
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (preset == StoryFilterPreset.NATURAL) "⊘" else preset.label.take(1),
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = preset.label,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (selected) Color.Black else Color.White,
+                        text = bubbleLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (selected) Color.White else Color.White.copy(alpha = 0.7f),
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                         maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        // Caption pill under the bubbles: effect name, "by creators", bookmark and close
+        val captionLabel = if (selectedFilter == StoryFilterPreset.NATURAL) "No effect" else selectedFilter.label
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .testTag("story_effect_caption"),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = Color.Black.copy(alpha = 0.55f),
+                modifier = Modifier.weight(1f)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.BookmarkBorder,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.8f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = captionLabel,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "by creators",
+                            color = Color.White.copy(alpha = 0.6f),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Clear effect",
+                        tint = Color.White.copy(alpha = 0.8f),
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clickable { onSelectFilter(StoryFilterPreset.NATURAL) }
                     )
                 }
             }
@@ -446,6 +525,71 @@ internal fun StoryStickersAndEmojiTray(
                         Text(sticker, fontSize = 22.sp)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun StoryStickerChipsTray(
+    onAddChip: (StoryStickerChip) -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val visibleChips = StoryStickerChips.filter {
+        query.isBlank() || it.label.contains(query.trim(), ignoreCase = true)
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .testTag("story_sticker_chips"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            singleLine = true,
+            placeholder = { Text("Search", color = Color.White.copy(alpha = 0.6f)) },
+            shape = RoundedCornerShape(14.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White,
+                focusedBorderColor = Color.White.copy(alpha = 0.35f),
+                unfocusedBorderColor = Color.White.copy(alpha = 0.18f),
+                cursorColor = Color.White
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("story_sticker_search")
+        )
+        visibleChips.chunked(3).forEach { rowChips ->
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                rowChips.forEach { chip ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = chip.backgroundColor,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .clickable { onAddChip(chip) }
+                            .testTag(chip.tag)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = chip.label,
+                                color = chip.textColor,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                repeat(3 - rowChips.size) { Spacer(modifier = Modifier.weight(1f)) }
             }
         }
     }

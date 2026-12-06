@@ -133,7 +133,7 @@ class StoryEditorTest {
         // Sticker element.
         composeTestRule.onNodeWithTag("story_tool_stickers").performClick()
         composeTestRule.mainClock.advanceTimeBy(64)
-        composeTestRule.onNodeWithTag("story_editor_sticker_${StoryEditorStickers.first()}").performClick()
+        composeTestRule.onNodeWithTag("story_chip_music").performClick()
         composeTestRule.mainClock.advanceTimeBy(64)
         composeTestRule.onNodeWithTag("story_editor_element_3").assertExists()
 

@@ -199,11 +199,29 @@ internal data class StoryEditorElement(
     val rotation: Float = 0f,
     val color: Color = Color.White,
     val font: StoryTextFont = StoryTextFont.STANDARD,
-    val hasBackground: Boolean = false
+    val hasBackground: Boolean = false,
+    val backgroundColor: Color? = null
 )
 
 internal val StoryEditorEmojis = listOf("❤️", "😂", "😮", "😢", "👏", "🔥", "✨", "🥰", "😎", "🎉")
 internal val StoryEditorStickers = listOf("📍", "🌈", "⭐", "🎬", "🍕", "☀️", "🌙", "💫", "🌸", "🕶️")
+internal data class StoryStickerChip(
+    val label: String,
+    val textColor: Color,
+    val backgroundColor: Color,
+    val tag: String
+)
+
+internal val StoryStickerChips = listOf(
+    StoryStickerChip("MUSIC", Color.White, Color(0xFFE1306C), "story_chip_music"),
+    StoryStickerChip("GIF", Color.White, Color(0xFF262626), "story_chip_gif"),
+    StoryStickerChip("LOCATION", Color.White, Color(0xFF7B2FF7), "story_chip_location"),
+    StoryStickerChip("MENTION", Color.White, Color(0xFFF56040), "story_chip_mention"),
+    StoryStickerChip("QUESTIONS", Color(0xFFE1306C), Color.White, "story_chip_questions"),
+    StoryStickerChip("ADD YOURS", Color.White, Color(0xFFED4956), "story_chip_add_yours"),
+    StoryStickerChip("AVATAR", Color.White, Color(0xFF833AB4), "story_chip_avatar")
+)
+
 internal val StoryTextColors = listOf(
     Color.White,
     Color.Black,

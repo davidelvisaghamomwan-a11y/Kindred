@@ -89,6 +89,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -103,6 +104,9 @@ import com.example.R
 import com.example.model.PublicProfile
 import com.example.ui.theme.GrandHotelFamily
 import com.example.ui.theme.PlusJakartaSansFamily
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Download
+import com.example.util.MediaDownloadHelper
 import com.example.util.MediaImageHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -207,6 +211,7 @@ fun StoryPhotoEditor(
     var selectedElementId by remember { mutableStateOf<Long?>(null) }
     var editingTextElementId by remember { mutableStateOf<Long?>(null) }
     var history by remember { mutableStateOf(emptyList<StoryEditorSnapshot>()) }
+    val context = LocalContext.current
     var activeTool by remember { mutableStateOf(StoryEditorTool.FILTERS) }
     var textDraft by remember { mutableStateOf("") }
     var textFont by remember { mutableStateOf(StoryTextFont.STANDARD) }
@@ -278,6 +283,23 @@ fun StoryPhotoEditor(
             text = text,
             yFraction = yPos,
             scale = if (kind == StoryElementKind.STICKER) 1.15f else 1f
+        )
+        selectedElementId = nextId
+    }
+
+    fun addChip(chip: StoryStickerChip) {
+        pushHistory()
+        val nextId = (elements.maxOfOrNull { it.id } ?: 0L) + 1L
+        elements = elements + StoryEditorElement(
+            id = nextId,
+            kind = StoryElementKind.TEXT,
+            text = chip.label,
+            yFraction = (0.40f + ((nextId - 1) % 3) * 0.07f).coerceIn(0.3f, 0.6f),
+            scale = 1.1f,
+            color = chip.textColor,
+            font = StoryTextFont.STANDARD,
+            hasBackground = true,
+            backgroundColor = chip.backgroundColor
         )
         selectedElementId = nextId
     }
@@ -744,6 +766,20 @@ fun StoryPhotoEditor(
                     ) {
                         if (hasMedia) {
                             DropdownMenuItem(
+                                text = { Text("Save") },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Download, contentDescription = null)
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    scope.launch {
+                                        val exported = exportPhoto1080x1920()
+                                        MediaDownloadHelper.saveImageToDevice(context, exported)
+                                    }
+                                },
+                                modifier = Modifier.testTag("story_menu_save")
+                            )
+                            DropdownMenuItem(
                                 text = {
                                     Text(
                                         if (displayMode == StoryMediaDisplayMode.CENTERED_CARD) "Switch to Full-Bleed Fill"
@@ -926,9 +962,12 @@ fun StoryPhotoEditor(
                     onToggleBackground = { textHasBackground = !textHasBackground },
                     onCommitText = { addOrUpdateTextElement() }
                 )
-                StoryEditorTool.EMOJI, StoryEditorTool.STICKERS -> StoryStickersAndEmojiTray(
+                StoryEditorTool.EMOJI -> StoryStickersAndEmojiTray(
                     onAddEmoji = { addElement(StoryElementKind.EMOJI, it) },
                     onAddSticker = { addElement(StoryElementKind.STICKER, it) }
+                )
+                StoryEditorTool.STICKERS -> StoryStickerChipsTray(
+                    onAddChip = { addChip(it) }
                 )
             }
 
@@ -1001,7 +1040,8 @@ fun StoryPhotoEditor(
                     // Button 1: Post to Your Story
                     Surface(
                         shape = RoundedCornerShape(26.dp),
-                        color = Color.White,
+                        color = Color(0xFF1E1E26),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
@@ -1030,7 +1070,7 @@ fun StoryPhotoEditor(
                             }
                             Text(
                                 text = stringResource(R.string.story_publish_your_story),
-                                color = Color.Black,
+                                color = Color.White,
                                 fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.labelLarge
                             )
@@ -1083,6 +1123,25 @@ fun StoryPhotoEditor(
                                 style = MaterialTheme.typography.labelLarge
                             )
                         }
+                    }
+
+                    // Round white arrow on the right, as in the reference video
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                            .clickable(enabled = !isExporting && !isPublishingExternally) {
+                                triggerPublish(StoryPublishAudience.YOUR_STORY)
+                            }
+                            .testTag("story_next_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = Color.Black
+                        )
                     }
                 }
             }
@@ -1282,7 +1341,7 @@ private fun StoryEditorElementView(
             modifier = Modifier.then(
                 if (element.kind == StoryElementKind.TEXT && element.hasBackground) {
                     Modifier
-                        .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                        .background(element.backgroundColor ?: Color.Black.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                 } else {
                     Modifier.padding(2.dp)

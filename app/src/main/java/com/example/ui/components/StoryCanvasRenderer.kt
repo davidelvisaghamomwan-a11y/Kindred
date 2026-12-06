@@ -457,7 +457,14 @@ private fun drawElementsOnAndroidCanvas(
             val textWidth = paint.measureText(element.text)
             val pad = paint.textSize * 0.38f
             val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = android.graphics.Color.argb(145, 0, 0, 0)
+                color = element.backgroundColor?.let { c ->
+                    android.graphics.Color.argb(
+                        (c.alpha * 255).roundToInt(),
+                        (c.red * 255).roundToInt(),
+                        (c.green * 255).roundToInt(),
+                        (c.blue * 255).roundToInt()
+                    )
+                } ?: android.graphics.Color.argb(145, 0, 0, 0)
             }
             val rect = RectF(
                 -textWidth / 2f - pad,
