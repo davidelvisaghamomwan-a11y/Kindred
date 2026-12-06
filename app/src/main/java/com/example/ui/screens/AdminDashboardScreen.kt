@@ -278,6 +278,12 @@ fun AdminDashboardScreen(
                     text = { Text("Test Community", maxLines = 1) },
                     modifier = Modifier.testTag("admin_test_community_tab")
                 )
+                Tab(
+                    selected = selectedTab == 5,
+                    onClick = { selectedTab = 5 },
+                    text = { Text("Storage & Health", maxLines = 1) },
+                    modifier = Modifier.testTag("admin_storage_health_tab")
+                )
             }
 
             Box(modifier = Modifier.fillMaxSize()) {
@@ -765,7 +771,7 @@ fun AdminDashboardScreen(
                             }
                         }
 
-                        else -> {
+                        4 -> {
                             item(key = "admin_test_community") {
                                 val state = remember(allProfiles) {
                                     buildTestCommunityDashboardState(allProfiles)
@@ -773,6 +779,18 @@ fun AdminDashboardScreen(
                                 TestCommunityPanel(
                                     state = state,
                                     onOpenTestCommunity = onOpenTestCommunity
+                                )
+                            }
+                        }
+                        else -> {
+                            item(key = "admin_storage_health") {
+                                StorageHealthPanel(
+                                    firebaseAuthConnected = true,
+                                    firebaseDataSource = "Firebase remains the sign-in provider; Firestore is retained during migration.",
+                                    d1TableCount = 46,
+                                    d1MigrationState = "Archive migration is in progress; verify live counts below in Cloudflare.",
+                                    publicBucketLabel = "KINDRED_PUBLIC",
+                                    privateBucketLabel = "KINDRED_PRIVATE"
                                 )
                             }
                         }
@@ -798,6 +816,95 @@ fun AdminDashboardScreen(
                 deleteTarget = null
             }
         )
+    }
+}
+
+@Composable
+private fun StorageHealthPanel(
+    firebaseAuthConnected: Boolean,
+    firebaseDataSource: String,
+    d1TableCount: Int,
+    d1MigrationState: String,
+    publicBucketLabel: String,
+    privateBucketLabel: String
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth().testTag("admin_storage_health_panel"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("Storage & Infrastructure", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text(
+            "Operational overview for Firebase, Cloudflare D1 and R2. Sensitive credentials and private object contents are never shown here.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        StorageHealthCard(
+            title = "Firebase",
+            status = if (firebaseAuthConnected) "Authentication SDK present" else "Not connected",
+            details = listOf(
+                "Firebase Authentication remains the login provider.",
+                firebaseDataSource,
+                "User counts and Auth service diagnostics require a protected Admin SDK metrics endpoint."
+            )
+        )
+        StorageHealthCard(
+            title = "Cloudflare D1",
+            status = "$d1TableCount tables provisioned",
+            details = listOf(
+                d1MigrationState,
+                "Live row counts, query volume, storage usage and migration errors must come from the protected Worker monitoring API.",
+                "No data is deleted from Firestore by this dashboard."
+            )
+        )
+        StorageHealthCard(
+            title = "Cloudflare R2",
+            status = "Buckets configured",
+            details = listOf(
+                "Public bucket: $publicBucketLabel",
+                "Private bucket: $privateBucketLabel",
+                "Object counts, bytes stored, upload failures and request activity require protected R2 metrics."
+            )
+        )
+        StorageHealthCard(
+            title = "Worker & security",
+            status = "Admin-only view",
+            details = listOf(
+                "This screen is inside the existing administrator dashboard.",
+                "The production metrics endpoint must independently verify the Firebase ID token and moderator/admin role.",
+                "Secrets, service-account keys, passwords and private media are never exposed."
+            )
+        )
+        Text(
+            "Metrics integration status: dashboard layout is in place; live Firebase, D1 and R2 telemetry is not yet wired. Values are deliberately not fabricated.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.error
+        )
+    }
+}
+
+@Composable
+private fun StorageHealthCard(title: String, status: String, details: List<String>) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(status, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            }
+            details.forEach { detail ->
+                Text("• $detail", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }
 
