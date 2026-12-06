@@ -13,7 +13,6 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.example.model.KindredMediaItem
@@ -252,8 +251,8 @@ class StoryComposer9x16Test {
         composeTestRule.waitUntil(10_000) {
             composeTestRule.onAllNodesWithTag("story_close_friends_button").fetchSemanticsNodes().isNotEmpty()
         }
-        composeTestRule.onNodeWithTag("story_publish_your_story").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("story_close_friends_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("story_share_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("story_close_friends_button").performClick()
 
         composeTestRule.waitUntil(5_000) {
             composeTestRule.onAllNodesWithTag("story_audience_sheet").fetchSemanticsNodes().isNotEmpty()
