@@ -69,7 +69,7 @@ jobs:
       # Requires D1: Edit on CLOUDFLARE_API_TOKEN. This is opt-in so a token
       # scoped to Workers/R2 can still ship code; set the repository Actions
       # variable KINDRED_APPLY_D1_MIGRATIONS=true after granting D1: Edit.
-      - name: Apply pending D1 migrations (requires D1: Edit)
+      - name: Apply pending D1 migrations (requires D1 edit permission)
         if: ${{ vars.KINDRED_APPLY_D1_MIGRATIONS == 'true' }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
