@@ -163,3 +163,37 @@ These fields are defined by the current Kotlin data models. They are the compati
 - `PrivateUser` contains exact latitude/longitude and preferences. These must remain private and must never be returned by public profile endpoints.
 - Messaging includes disappearing-message and view-once semantics; these need explicit server-side enforcement, not just client-side hiding.
 - Calls and media chunk models currently contain base64 payload fields. These are not suitable for D1 long-term storage; inspect usage and move binary payloads to appropriate media/streaming storage while retaining metadata and participant authorization.
+
+
+## Migration branch implementation status (2026-12-06)
+
+The following changes exist only on `migration/d1-social-data`:
+
+- `worker/migrations/0001_social_schema.sql`: initial relational D1 schema and indexes. This creates empty schema only; no live D1 migration has been applied.
+- `worker/wrangler.toml`: D1 binding `DB` points to `kindred-social-db` (database ID `6ec765cf-65e9-404c-8141-9842b50e3308`).
+- `worker/src/types.ts`: optional `DB?: D1Database` environment binding to keep existing tests and deployments without D1 backward-compatible.
+- `worker/src/d1Social.ts`: authenticated profile read/write API:
+  - `PUT /v1/profile/me` writes the signed-in user's public profile.
+  - `GET /v1/profile/{uid}` returns a profile subject to server-side block, private-account, follower, friendship, match and section-visibility checks.
+  - Caller identity comes from a verified Firebase ID token, never a caller-supplied UID.
+  - Missing D1 binding fails closed with `503 D1_NOT_CONFIGURED`.
+- `worker/src/index.ts`: routes the two profile endpoints and reports `d1DatabaseBound` from `GET /health`.
+- `app/.../KindredMediaApiClient.kt`: adds authenticated Android client methods for the two profile endpoints and exposes the D1 health flag. These methods are not yet wired into the live repositories.
+- `.github/workflows/deploy-worker.yml`: adds type-check/unit-test validation on the migration branch while explicitly skipping deployment unless the ref is `main`.
+
+### Important implementation boundary
+
+Only the profile endpoints are implemented so far. Posts, reels, comments, likes, follows, stories, messages, notifications, moderation and other social operations still use their existing paths until each has a compatible Worker endpoint, Android adapter, parity tests and security checks. Do not turn on a global D1 feature flag or remove Firestore calls yet.
+
+### Verification status
+
+The first Worker CI run exposed two pre-existing Firestore query-shape type errors in `feedWorker.ts` and one new clock-argument type mismatch in the D1 profile handler. The branch was updated to use the existing `orderByField` / `orderDirection` query contract and pass the clock as a number. A subsequent Worker CI run is pending verification; do not treat type-checks or unit tests as passed until GitHub reports success.
+
+### Safe cutover sequence
+
+1. Complete Worker type-checks and unit tests.
+2. Add D1 schema validation and endpoint tests (including private-account denial, blocked-user denial, follower access, friendship/match visibility, and user isolation).
+3. Implement Android repository adapters and route each feature behind a per-feature migration flag with explicit fallback behavior.
+4. Export Firestore data, transform legacy records, move any remaining inline media to R2, import into D1, and verify record counts and representative reads.
+5. Run staged parity and security checks while Firestore remains intact.
+6. Only after explicit approval, switch production reads/writes and retain a rollback path. Never delete Firestore data as part of this migration branch work.
