@@ -947,7 +947,10 @@ class KindredMediaApiClientTest {
     fun d1PostLikeCommentAndDeleteUseAuthenticatedRoutes() = runTest {
         val expected = listOf(
             "PUT" to "/v1/posts/post-1/like",
+            "PUT" to "/v1/posts/post-1/save",
             "POST" to "/v1/posts/post-1/comments",
+            "PUT" to "/v1/posts/post-1/comments/comment-1/like",
+            "DELETE" to "/v1/posts/post-1/comments/comment-1",
             "DELETE" to "/v1/posts/post-1"
         )
         val index = AtomicInteger(0)
@@ -963,9 +966,12 @@ class KindredMediaApiClientTest {
             idTokenProvider = { "d1-token" }
         )
         assertTrue(client.setD1PostLike("post-1", true).isSuccess)
+        assertTrue(client.setD1PostSave("post-1", true).isSuccess)
         assertTrue(client.addD1PostComment("post-1", "Nice photo").isSuccess)
+        assertTrue(client.setD1CommentLike("post-1", "comment-1", true).isSuccess)
+        assertTrue(client.deleteD1Comment("post-1", "comment-1").isSuccess)
         assertTrue(client.deleteD1Post("post-1").isSuccess)
-        assertEquals(3, index.get())
+        assertEquals(6, index.get())
     }
 
 }
