@@ -1031,11 +1031,9 @@ internal fun PartnerProfileQuickSheet(
     isFavorited: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null
 ) {
-    val photos = remember(partner.userId, partner.photoDataUrl, partner.profilePhotos) {
-        partner.activeProfilePhotos()
-    }
+    val profilePhoto = partner.activeProfilePhotoUrl()
     val flag = partner.flagEmoji()
-    var galleryStartIndex by remember(partner.userId) { mutableStateOf<Int?>(null) }
+    var showProfilePhoto by remember(partner.userId) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -1053,7 +1051,7 @@ internal fun PartnerProfileQuickSheet(
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .clickable(enabled = photos.isNotEmpty()) { galleryStartIndex = 0 }
+                    .clickable(enabled = profilePhoto.isNotBlank()) { showProfilePhoto = true }
                     .testTag("partner_sheet_avatar")
             ) {
                 ProfileAvatarImage(
@@ -1103,62 +1101,6 @@ internal fun PartnerProfileQuickSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                }
-            }
-        }
-
-        if (photos.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Profile Photos (${photos.size})",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    FilledTonalButton(
-                        onClick = { galleryStartIndex = 0 },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("sheet_view_photos_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.PhotoLibrary,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("View Photos (${photos.size})")
-                    }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    photos.forEachIndexed { index, photoUrl ->
-                        Box(
-                            modifier = Modifier
-                                .size(width = 88.dp, height = 108.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { galleryStartIndex = index }
-                                .testTag("partner_photo_thumb_$index")
-                        ) {
-                            ProfileAvatarImage(
-                                photoDataUrl = photoUrl,
-                                displayName = partner.displayName,
-                                seed = partner.avatarSeed,
-                                modifier = Modifier.fillMaxSize(),
-                                shape = RoundedCornerShape(14.dp),
-                                initialsFontSizeSp = 24
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -1372,14 +1314,29 @@ internal fun PartnerProfileQuickSheet(
         }
     }
 
-    val startIdx = galleryStartIndex
-    if (startIdx != null && photos.isNotEmpty()) {
-        PartnerPhotoGalleryDialog(
-            photos = photos,
-            initialIndex = startIdx,
-            partnerName = partner.displayName,
-            onDismiss = { galleryStartIndex = null }
-        )
+    if (showProfilePhoto && profilePhoto.isNotBlank()) {
+        Dialog(
+            onDismissRequest = { showProfilePhoto = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .clickable { showProfilePhoto = false }
+                    .testTag("partner_profile_photo_preview"),
+                contentAlignment = Alignment.Center
+            ) {
+                ProfileAvatarImage(
+                    photoDataUrl = profilePhoto,
+                    displayName = partner.displayName,
+                    seed = partner.avatarSeed,
+                    modifier = Modifier.fillMaxSize(),
+                    shape = RoundedCornerShape(0.dp),
+                    initialsFontSizeSp = 64
+                )
+            }
+        }
     }
 }
 
