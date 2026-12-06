@@ -157,116 +157,56 @@ class CloudflareWorkerFeedDataSource(
     private val fallbackSource: FeedAndDiscoveryDataSource,
     private val socialRepo: SocialAndMediaRepository? = null,
     private val kindRepo: KindredRepository? = null,
-    private val httpClient: OkHttpClient = KindredMediaApiClient.defaultOkHttpClient()
+    private val httpClient: OkHttpClient = KindredMediaApiClient.defaultOkHttpClient(),
+    private val d1ApiClient: KindredMediaApiClient = KindredMediaApiClient()
 ) : FeedAndDiscoveryDataSource {
     private val TAG = "CloudflareWorkerFeed"
 
     override suspend fun fetchFeedPosts(viewerUid: String): Result<List<FeedPost>> {
-        if (!FeedAndDiscoveryConfig.useCloudflareFeedOffload) {
-            return fallbackSource.fetchFeedPosts(viewerUid)
-        }
-        return withContext(Dispatchers.IO) {
-            try {
-                val d1Result = d1ApiClient.fetchD1Posts(limit = 30)
-                if (d1Result.isSuccess) {
-                    val posts = parseD1FeedPostsPayload(
-                        d1Result.getOrThrow(),
-                        viewerUid,
-                        FeedAndDiscoveryConfig.cloudflareWorkerBaseUrl
-                    )
+        if (!FeedAndDiscoveryConfig.useCloudflareFeedOffload) return fallbackSource.fetchFeedPosts(viewerUid)
+        return try {
+            val result = d1ApiClient.fetchD1Posts(limit = 30)
+            result.fold(
+                onSuccess = { payload ->
+                    val posts = parseD1FeedPostsPayload(payload, viewerUid, KindredMediaConfig.defaultBaseUrl())
                     if (posts.isNotEmpty()) socialRepo?.submitExternalRefreshedFeedPosts(posts)
-                    return@withContext Result.success(posts)
-                }
-                val req = Request.Builder()
-                    .url("${FeedAndDiscoveryConfig.cloudflareWorkerBaseUrl}/feed?viewerUid=$viewerUid")
-                    .get()
-                    .build()
-                val resp = httpClient.newCall(req).execute()
-                if (resp.isSuccessful) {
-                    val bodyString = resp.body?.string().orEmpty()
-                    val posts = parseFeedPostsJson(bodyString)
-                    if (posts.isNotEmpty()) {
-                        socialRepo?.submitExternalRefreshedFeedPosts(posts)
-                    }
                     Result.success(posts)
-                } else {
-                    Log.w(TAG, "Cloudflare worker feed fetch failed with HTTP ${resp.code}; falling back to Firestore")
+                },
+                onFailure = {
+                    Log.w(TAG, "Authenticated D1 feed fetch failed; falling back to Firestore", it)
                     fallbackSource.fetchFeedPosts(viewerUid)
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "Cloudflare worker feed exception; falling back to Firestore", e)
-                fallbackSource.fetchFeedPosts(viewerUid)
-            }
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Authenticated D1 feed exception; falling back to Firestore", e)
+            fallbackSource.fetchFeedPosts(viewerUid)
         }
     }
 
     override suspend fun fetchVideoFeed(viewerUid: String): Result<List<VideoPost>> {
-        if (!FeedAndDiscoveryConfig.useCloudflareFeedOffload) {
-            return fallbackSource.fetchVideoFeed(viewerUid)
-        }
-        return withContext(Dispatchers.IO) {
-            try {
-                val d1Result = d1ApiClient.fetchD1Reels(limit = 30)
-                if (d1Result.isSuccess) {
-                    val reels = parseD1ReelsPayload(
-                        d1Result.getOrThrow(),
-                        viewerUid,
-                        FeedAndDiscoveryConfig.cloudflareWorkerBaseUrl
-                    )
+        if (!FeedAndDiscoveryConfig.useCloudflareFeedOffload) return fallbackSource.fetchVideoFeed(viewerUid)
+        return try {
+            val result = d1ApiClient.fetchD1Reels(limit = 30)
+            result.fold(
+                onSuccess = { payload ->
+                    val reels = parseD1ReelsPayload(payload, viewerUid, KindredMediaConfig.defaultBaseUrl())
                     if (reels.isNotEmpty()) socialRepo?.submitExternalRefreshedVideoFeed(reels)
-                    return@withContext Result.success(reels)
-                }
-                val req = Request.Builder()
-                    .url("${FeedAndDiscoveryConfig.cloudflareWorkerBaseUrl}/reels?viewerUid=$viewerUid")
-                    .get()
-                    .build()
-                val resp = httpClient.newCall(req).execute()
-                if (resp.isSuccessful) {
-                    val bodyString = resp.body?.string().orEmpty()
-                    val videos = parseVideoPostsJson(bodyString)
-                    if (videos.isNotEmpty()) {
-                        socialRepo?.submitExternalRefreshedVideoFeed(videos)
-                    }
-                    Result.success(videos)
-                } else {
-                    Log.w(TAG, "Cloudflare worker reels fetch failed with HTTP ${resp.code}; falling back to Firestore")
+                    Result.success(reels)
+                },
+                onFailure = {
+                    Log.w(TAG, "Authenticated D1 reels fetch failed; falling back to Firestore", it)
                     fallbackSource.fetchVideoFeed(viewerUid)
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "Cloudflare worker reels exception; falling back to Firestore", e)
-                fallbackSource.fetchVideoFeed(viewerUid)
-            }
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Authenticated D1 reels exception; falling back to Firestore", e)
+            fallbackSource.fetchVideoFeed(viewerUid)
         }
     }
 
     override suspend fun fetchDiscoverableProfiles(userId: String): Result<List<PublicProfile>> {
         // D1 discovery has not been implemented yet. Never use the legacy public snapshot.
         return fallbackSource.fetchDiscoverableProfiles(userId)
-    }
-
-    private suspend fun legacyDiscoveryNotUsed(userId: String): Result<List<PublicProfile>> = withContext(Dispatchers.IO) {
-            try {
-                val req = Request.Builder()
-                    .url("${FeedAndDiscoveryConfig.cloudflareWorkerBaseUrl}/discovery?userId=$userId")
-                    .get()
-                    .build()
-                val resp = httpClient.newCall(req).execute()
-                if (resp.isSuccessful) {
-                    val bodyString = resp.body?.string().orEmpty()
-                    val profiles = parsePublicProfilesJson(bodyString)
-                    if (profiles.isNotEmpty()) {
-                        kindRepo?.submitExternalDiscoverableProfiles(profiles)
-                    }
-                    Result.success(profiles)
-                } else {
-                    Log.w(TAG, "Cloudflare worker discovery fetch failed with HTTP ${resp.code}; falling back to Firestore")
-                    fallbackSource.fetchDiscoverableProfiles(userId)
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Cloudflare worker discovery exception; falling back to Firestore", e)
-                fallbackSource.fetchDiscoverableProfiles(userId)
-            }
-        }
     }
 
     private fun parseFeedPostsJson(jsonStr: String): List<FeedPost> {
