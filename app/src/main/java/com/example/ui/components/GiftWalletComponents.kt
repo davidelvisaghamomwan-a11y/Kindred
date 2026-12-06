@@ -180,23 +180,31 @@ fun GiftWalletDialog(
                         }
                     }
                 }
-                if (showWithdrawalForm) {
-                    OutlinedTextField(
-                        value = amountText,
-                        onValueChange = { amountText = it.filter(Char::isDigit).take(7) },
-                        label = { Text("Gift coins to request") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
-                        onClick = { amount?.let(onRequestWithdrawal) },
-                        enabled = amount != null && amount in 1L..wallet.giftBalance
-                    ) { Text("Submit for review") }
-                } else {
-                    OutlinedButton(onClick = { showWithdrawalForm = true }, enabled = wallet.giftBalance > 0L) {
-                        Text("Request withdrawal review")
+                if (wallet.withdrawalsEnabled) {
+                    if (showWithdrawalForm) {
+                        OutlinedTextField(
+                            value = amountText,
+                            onValueChange = { amountText = it.filter(Char::isDigit).take(7) },
+                            label = { Text("Gift coins to request") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = { amount?.let(onRequestWithdrawal) },
+                            enabled = amount != null && amount in 1L..wallet.giftBalance
+                        ) { Text("Submit for review") }
+                    } else {
+                        OutlinedButton(onClick = { showWithdrawalForm = true }, enabled = wallet.giftBalance > 0L) {
+                            Text("Request withdrawal")
+                        }
                     }
+                } else {
+                    Text(
+                        "Withdrawals are coming soon. Kindred will enable requests after payout setup and secure moderator review are ready.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
                 Text("Buy coins: coming soon", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
