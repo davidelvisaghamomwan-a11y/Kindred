@@ -12,7 +12,8 @@ async function auth(request: Request, env: Env, deps: AuthDeps): Promise<Verifie
 function allowed(level: unknown, follower: boolean, friend: boolean, match: boolean): boolean {
  const v=typeof level==="string"?level.toUpperCase():"EVERYONE";
  if(v==="EVERYONE") return true;
- if(v==="FOLLOWERS_ONLY" || v==="FRIENDS_ONLY") return follower || friend;
+ if(v==="FOLLOWERS_ONLY") return follower;
+ if(v==="FRIENDS_ONLY") return follower || friend;
  if(v==="MATCHES_AND_FRIENDS") return follower || friend || match;
  return false;
 }
@@ -63,7 +64,7 @@ export async function handleD1ProfileRequest(request: Request, env: Env, deps: A
  if(!row||row.suspended===1) throw new HttpError(404,"NOT_FOUND","Profile not found.");
  const follower=await env.DB.prepare("SELECT 1 FROM follows WHERE follower_uid=? AND following_uid=?").bind(user.uid,target).first();
  const friend=await env.DB.prepare("SELECT 1 FROM friendships WHERE (user_a=? AND user_b=?) OR (user_a=? AND user_b=?)").bind(user.uid,target,target,user.uid).first();
- const match=await env.DB.prepare("SELECT 1 FROM match_participants a JOIN match_participants b ON a.match_id=b.match_id WHERE a.user_uid=? AND b.user_uid=? LIMIT 1").bind(user.uid,target).first();
+ const match=await env.DB.prepare("SELECT 1 FROM match_participants a JOIN match_participants b ON a.match_id=b.match_id JOIN matches m ON m.id=a.match_id WHERE a.user_uid=? AND b.user_uid=? AND m.conversation_type='MATCH' LIMIT 1").bind(user.uid,target).first();
  const owner=user.uid===target, isFollower=Boolean(follower)||owner, isFriend=Boolean(friend)||owner, isMatch=Boolean(match)||owner;
  const privateAccount = row.photos_visibility !== "EVERYONE" && row.videos_visibility !== "EVERYONE" && row.info_visibility !== "EVERYONE";
  if(!owner && privateAccount && !isFollower) throw new HttpError(404,"NOT_FOUND","Profile not found.");
