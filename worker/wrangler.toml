@@ -26,10 +26,8 @@ bucket_name = "kindred-media"
 binding = "KINDRED_PRIVATE"
 bucket_name = "kindred-private"
 
-[[kv_namespaces]]
-binding = "FEED_KV"
-# Replace with your actual Cloudflare KV namespace ID created via: wrangler kv:namespace create FEED_KV
-id = "placeholder_feed_kv_namespace_id"
+# FEED_KV is optional: feed reads come from D1 and KV snapshots are skipped
+# when no namespace is bound. Add a real namespace here only if needed.
 
 # Required secrets (configure via `wrangler secret put <NAME>` or Cloudflare Dashboard):
 # - CLOUDINARY_API_KEY
