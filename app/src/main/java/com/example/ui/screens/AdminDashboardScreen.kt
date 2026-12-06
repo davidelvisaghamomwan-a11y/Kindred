@@ -838,7 +838,6 @@ fun AdminDashboardScreen(
 }
 
 @Composable
-@Composable
 private fun StorageHealthPanel(
     metrics: JSONObject?,
     loading: Boolean,
