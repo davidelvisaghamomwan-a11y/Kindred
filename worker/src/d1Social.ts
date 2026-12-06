@@ -42,9 +42,27 @@ export async function handleD1ProfileRequest(request: Request, env: Env, deps: A
  if(method==="PUT" && url.pathname==="/v1/profile/me") {
   const body=await request.json().catch(()=>null) as Record<string,unknown>|null;
   if(!body||typeof body!=="object"||Array.isArray(body)) throw new HttpError(400,"INVALID_BODY","A profile object is required.");
-  const profile:Record<string,unknown>={}; for(const key of FIELDS) if(body[key]!==undefined) profile[key]=body[key];
-  const serializedProfile = serializeD1Profile(profile);
-  const now=new Date(deps.nowMs).toISOString(), username=typeof profile.username==="string"?profile.username.trim().toLowerCase():"";
+  const incomingProfile:Record<string,unknown>={}; for(const key of FIELDS) if(body[key]!==undefined) incomingProfile[key]=body[key];
+  const existingRow=await env.DB.prepare("SELECT payload FROM public_profiles WHERE uid=?").bind(user.uid).first<{payload:string}>();
+  let existingProfile:Record<string,unknown>={};
+  if(existingRow?.payload) { try { existingProfile=JSON.parse(existingRow.payload) as Record<string,unknown>; } catch { throw new HttpError(500,"PROFILE_DATA_INVALID","Stored profile data is invalid."); } }
+  const profile:Record<string,unknown>={...existingProfile,...incomingProfile};
+  // Verification, moderation, test-community assignment and username quota are
+  // server-managed; never accept these flags from an ordinary profile save.
+  for(const key of ["isVerified","verifiedTier","suspended","isTestAccount","testCommunityId","usernameChangeMonth","usernameChangesInMonth"]) {
+   if(existingProfile[key] !== undefined) profile[key]=existingProfile[key]; else delete profile[key];
+  }
+  const now=new Date(deps.nowMs).toISOString();
+  const previousUsername=typeof existingProfile.username==="string"?existingProfile.username.trim().toLowerCase():"";
+  const username=typeof profile.username==="string"?profile.username.trim().toLowerCase():"";
+  if(username!==previousUsername && username) {
+   const month=now.slice(0,7), previousMonth=typeof existingProfile.usernameChangeMonth==="string"?existingProfile.usernameChangeMonth:"";
+   const previousCount=Number(existingProfile.usernameChangesInMonth??0);
+   const nextCount=previousMonth===month?previousCount+1:1;
+   if(nextCount>3) throw new HttpError(429,"USERNAME_CHANGE_LIMIT","You can change your username up to three times per UTC month.");
+   profile.usernameChangeMonth=month;
+   profile.usernameChangesInMonth=nextCount;
+  }
   if(username && !/^[a-z0-9._]{3,30}$/.test(username)) throw new HttpError(400,"INVALID_USERNAME","Username must be 3–30 characters using letters, numbers, dots or underscores.");
   const stmts=[
    env.DB.prepare("INSERT INTO users(uid,email,created_at,updated_at) VALUES(?,?,?,?) ON CONFLICT(uid) DO UPDATE SET email=COALESCE(excluded.email,users.email),updated_at=excluded.updated_at").bind(user.uid,user.email??null,now,now),
