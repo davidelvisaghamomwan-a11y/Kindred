@@ -2346,7 +2346,9 @@ class SocialAndMediaRepository(
         return try {
             val uid = requireUserId()
             if (FeedAndDiscoveryConfig.useCloudflareFeedOffload) {
-                return@withTimeout publishFeedPostToD1(uid, cleanCaption, rawPhotos, preparedVideo, onProgress)
+                return withTimeout(CloudMediaStorageService.UPLOAD_TIMEOUT_MS) {
+                    publishFeedPostToD1(uid, cleanCaption, rawPhotos, preparedVideo, onProgress)
+                }
             }
 
             val postRef = db.collection("feedPosts").document()
