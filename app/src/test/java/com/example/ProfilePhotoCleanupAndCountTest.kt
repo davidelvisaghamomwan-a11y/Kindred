@@ -194,8 +194,9 @@ class ProfilePhotoCleanupAndCountTest {
         }
 
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Profile Photos (1)").assertIsDisplayed()
-        composeTestRule.onNodeWithText("View Photos (1)").assertIsDisplayed()
+        // The quick sheet no longer exposes a separate gallery strip or View Photos action.
+        composeTestRule.onAllNodesWithText("Profile Photos (1)").assertCountEquals(0)
+        composeTestRule.onAllNodesWithText("View Photos (1)").assertCountEquals(0)
         composeTestRule.onAllNodesWithText("Profile Photos (5)").assertCountEquals(0)
         composeTestRule.onAllNodesWithText("View Photos (5)").assertCountEquals(0)
     }
