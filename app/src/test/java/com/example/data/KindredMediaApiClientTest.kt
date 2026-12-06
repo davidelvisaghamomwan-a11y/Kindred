@@ -904,7 +904,9 @@ class KindredMediaApiClientTest {
     fun fetchD1PostsUsesFirebaseBearerAuthAndEncodesStableCursor() = runTest {
         server.responder = { req ->
             assertEquals("GET", req.method)
-            assertTrue(req.path.startsWith("/v1/posts?limit=25&before="))
+            assertEquals("/v1/posts", req.path)
+            assertTrue(req.query.startsWith("limit=25&before="))
+            assertTrue(req.query.contains("%7Cpost-1"))
             assertEquals("Bearer d1-token", req.headers["authorization"])
             TestHttpResponse(status = 200, body = """{"ok":true,"posts":[],"nextCursor":null}""")
         }
