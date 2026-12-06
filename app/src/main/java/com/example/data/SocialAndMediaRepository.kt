@@ -1494,6 +1494,7 @@ class SocialAndMediaRepository(
                 withTimeoutOrNull(1_500L) { ref.get(Source.DEFAULT).await().extractOwnedStoragePaths() }
             }.getOrNull().orEmpty()
             ref.delete().await()
+            deleteSubcollectionDocsBestEffort(ref.collection("comments"))
             deleteSubcollectionDocsBestEffort(storyChunksRef(cleanStoryId))
             deleteStoragePathsBestEffort(storagePaths)
             Result.success(Unit)
@@ -1516,6 +1517,7 @@ class SocialAndMediaRepository(
             story.thumbnailStoragePath?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
         }.distinct()
         ref.delete().await()
+        deleteSubcollectionDocsBestEffort(ref.collection("comments"))
         deleteSubcollectionDocsBestEffort(storyChunksRef(cleanStoryId))
         deleteStoragePathsBestEffort(storagePaths)
     }
