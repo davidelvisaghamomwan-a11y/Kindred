@@ -12,7 +12,7 @@ PRIVATE_URL_TTL_SECONDS = "86400"
 GOOGLE_PLAY_PACKAGE_NAME = "com.aistudio.kindred.vkqmrx"
 
 [triggers]
-crons = ["*/15 * * * *"]
+crons = ["*/15 * * * *", "*/1 * * * *"]
 
 [[r2_buckets]]
 binding = "KINDRED_PUBLIC"
