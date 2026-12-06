@@ -122,17 +122,16 @@ internal fun parseD1ReelsPayload(
     }
 }
 
-internal fun shouldUseD1FeedOffload(debugBuild: Boolean, workerUrlConfigured: Boolean): Boolean =
-    debugBuild && workerUrlConfigured
+internal fun shouldUseD1FeedOffload(workerUrlConfigured: Boolean): Boolean =
+    workerUrlConfigured
 
 object FeedAndDiscoveryConfig {
     /**
-     * First migration stage: use authenticated D1 feed/reel reads only in debug builds.
-     * Release builds remain on Firestore until the feed is validated in the installed app.
-     * A missing Worker URL also keeps the D1 path disabled.
+     * D1 is the primary feed/reel data source whenever the authenticated Worker is configured.
+     * Keep Firestore as a temporary compatibility fallback for reads while the remaining
+     * social features are moved feature-by-feature.
      */
     var useCloudflareFeedOffload: Boolean = shouldUseD1FeedOffload(
-        debugBuild = BuildConfig.DEBUG,
         workerUrlConfigured = KindredMediaConfig.isConfiguredWorkerUrl()
     )
 }
