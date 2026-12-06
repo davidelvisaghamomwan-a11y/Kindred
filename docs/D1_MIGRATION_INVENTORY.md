@@ -197,3 +197,13 @@ The first Worker CI run exposed two Firestore query-shape type errors in `feedWo
 4. Export Firestore data, transform legacy records, move any remaining inline media to R2, import into D1, and verify record counts and representative reads.
 5. Run staged parity and security checks while Firestore remains intact.
 6. Only after explicit approval, switch production reads/writes and retain a rollback path. Never delete Firestore data as part of this migration branch work.
+
+## Moderator and administrator parity checkpoint
+
+- The current Firestore rules define one staff predicate that accepts a document in either `admins/{uid}` or `moderators/{uid}`, plus the verified configured administrator email. This is the existing policy baseline; moderator permissions must not be silently reduced during the migration.
+- Worker admin routes continue to verify the Firebase ID token and check both staff collections. Test-community/admin operations therefore retain the existing moderator-or-admin gate on the migration branch.
+- D1 profile reads now preserve staff visibility for restricted profile sections. During the transition, the Worker checks the existing Firestore staff records so moderators do not lose this access before the staff directory is imported. After the staff records are migrated, the D1 `admins` and `moderators` tables provide the same role check.
+- Worker tests cover moderator record access, administrator record access, ordinary-user denial, restricted-profile staff visibility, and the absence of a staff bypass for ordinary users.
+- The latest Worker CI run for commit `7a42aa5fed44f9fc26a565c75324ec8485bcc655` passed type-checking, schema validation, and all 33 executed tests (38 total, 5 skipped).
+- The migration branch remains non-production: the deployment job is intentionally skipped on this branch. Android APK build and unit tests are tracked separately and must pass before any release decision.
+- Before cutover, the export/import must include every `admins/{uid}` and `moderators/{uid}` record and verify counts and representative access checks. Do not remove the Firestore staff records until that parity check passes.
