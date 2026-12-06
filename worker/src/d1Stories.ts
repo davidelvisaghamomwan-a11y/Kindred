@@ -32,6 +32,7 @@ export async function getD1HighlightedStoryMediaKeys(db: D1Database, ownerUid: s
   const keys = new Set<string>();
   for (const row of rows.results) {
     const highlight = parse(row.payload);
+    if (isD1StoryStorageKey(ownerUid,highlight.coverStoragePath)) keys.add(highlight.coverStoragePath);
     if (!Array.isArray(highlight.storyItems)) continue;
     for (const item of highlight.storyItems) {
       if (!item || typeof item !== "object" || Array.isArray(item)) continue;
