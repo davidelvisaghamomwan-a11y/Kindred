@@ -36,6 +36,11 @@ export interface R2BucketLike {
   ): Promise<R2ObjectBodyLike | null>;
   head(key: string): Promise<R2ObjectBodyLike | null>;
   delete(keys: string | string[]): Promise<void>;
+  list?(options?: { limit?: number; cursor?: string }): Promise<{
+    objects: Array<{ key: string; size: number }>;
+    truncated: boolean;
+    cursor?: string;
+  }>;
 }
 
 export interface KVNamespaceLike {
