@@ -1,5 +1,6 @@
 import { extractBearerToken, verifyFirebaseIdToken } from "./firebaseAuth.ts";
 import { HttpError } from "./types.ts";
+import { sanitizeD1AuthorFields } from "./d1Posts.ts";
 import type { Env, VerifiedFirebaseUser } from "./types.ts";
 
 interface StoryDeps {
@@ -133,7 +134,8 @@ export async function handleD1StoryRequest(request: Request, env: Env, deps: Sto
       const liked = await db.prepare("SELECT 1 FROM story_likes WHERE story_id=? AND user_uid=?").bind(row.id,user.uid).first();
       const views = await db.prepare("SELECT COUNT(*) AS count FROM story_views WHERE story_id=?").bind(row.id).first<{count:number}>();
       const likes = await db.prepare("SELECT COUNT(*) AS count FROM story_likes WHERE story_id=?").bind(row.id).first<{count:number}>();
-      stories.push({id:row.id,...parse(row.payload),viewedByMe:Boolean(viewed),likedByMe:Boolean(liked),viewCount:Number(views?.count??0),likeCount:Number(likes?.count??0),createdAt:row.created_at});
+      const payload = await sanitizeD1AuthorFields(db,user.uid,row.author_uid,parse(row.payload),staff);
+      stories.push({id:row.id,...payload,viewedByMe:Boolean(viewed),likedByMe:Boolean(liked),viewCount:Number(views?.count??0),likeCount:Number(likes?.count??0),createdAt:row.created_at});
     }
     return json({ok:true,stories});
   }
