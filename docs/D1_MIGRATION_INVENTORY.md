@@ -401,3 +401,13 @@ Four legacy video records with chunked media were reconstructed and moved to the
 | `bkjhw70s6VXHVr6bxfLO` | 35 | 17,039,441 | `users/znXADhtHG6V1UcxivCJyvzHh1tG3/feed_posts/bkjhw70s6VXHVr6bxfLO.mp4` |
 
 Total reconstructed: 57 chunks / 30,544,481 bytes. The live `posts.payload` records now contain the verified `mediaStoragePath`, MIME type and byte size, with `mediaMigrationPending=false`. The original chunk documents remain in `firestore_document_archive` until the complete migration parity/rollback gate passes.
+
+
+### Profile and feed photo extraction completed (2026-12-06)
+
+- Extracted 7 unique inline profile images (207,727 bytes) from 4 profile records into `profile_pictures/{uid}/` in the public R2 bucket. Live profile payloads now use Worker `/media/public/{key}` URLs plus `photoStoragePath`/`photoStoragePaths`; inline Base64 is absent.
+- Extracted 17 inline feed-post images (1,817,041 bytes) into the appropriate `users/{uid}/feed_posts/` keys. Live post payloads now use public Worker media URLs and R2 storage paths; inline Base64 was removed from the live rows.
+- Updated related post/comment/follow author-avatar references when a verified migrated profile image was available.
+- Current R2 inventory: 72 public objects and 1 private object. No public object in the current inventory is marked `visibility=private`.
+- A live D1 scan found no inline Base64 data URLs in `public_profiles`, `posts`, `comments`, `follows`, `friend_requests`, `messages`, `calls`, `verifications`, or `private_users`. Three message rows remain flagged `mediaMigrationPending`; one is an unsent video message whose eight chunks remain archived, and the other message media still requires recipient-safe private R2 references.
+- The 290 call audio chunks remain archived. They must be transferred with a participant-safe private-object design and sequence/byte verification before they can be marked migrated.
