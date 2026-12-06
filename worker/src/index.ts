@@ -1,4 +1,5 @@
 import { handleD1ProfileRequest } from "./d1Social.ts";
+import { handleD1WalletRequest } from "./d1Wallet.ts";
 import { handleD1PostRequest } from "./d1Posts.ts";
 import { handleD1StoryRequest, purgeExpiredD1Stories } from "./d1Stories.ts";
 import { handleD1HighlightRequest } from "./d1Highlights.ts";
@@ -630,6 +631,15 @@ export async function handleRequest(
         signingConfigured: Boolean(env.MEDIA_SIGNING_SECRET?.trim()),
         d1DatabaseBound: Boolean(env.DB),
         testCommunityConfigured: isServiceAccountConfigured(env),
+      });
+    }
+
+    if (path.startsWith("/v1/wallet")) {
+      return await handleD1WalletRequest(request, env, {
+        nowMs: deps.nowMs?.() ?? Date.now(),
+        nowSec: deps.nowSec,
+        fetcher: deps.fetcher,
+        overrideKeyByKid: deps.overrideKeyByKid,
       });
     }
 
