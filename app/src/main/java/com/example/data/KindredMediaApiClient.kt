@@ -339,11 +339,13 @@ class KindredMediaApiClient(
     suspend fun setD1PostLike(
         postId: String,
         liked: Boolean,
+        isReel: Boolean = false,
         timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
     ): Result<JSONObject> {
         if (postId.isBlank()) return Result.failure(IllegalArgumentException("Post ID is empty."))
+        val collection = if (isReel) "reels" else "posts"
         return d1Request(
-            "/v1/posts/${URLEncoder.encode(postId, "UTF-8")}/like",
+            "/v1/$collection/${URLEncoder.encode(postId, "UTF-8")}/like",
             "PUT",
             JSONObject().put("liked", liked),
             timeoutMs
@@ -353,11 +355,13 @@ class KindredMediaApiClient(
     suspend fun setD1PostSave(
         postId: String,
         saved: Boolean,
+        isReel: Boolean = false,
         timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
     ): Result<JSONObject> {
         if (postId.isBlank()) return Result.failure(IllegalArgumentException("Post ID is empty."))
+        val collection = if (isReel) "reels" else "posts"
         return d1Request(
-            "/v1/posts/${URLEncoder.encode(postId, "UTF-8")}/save",
+            "/v1/$collection/${URLEncoder.encode(postId, "UTF-8")}/save",
             "PUT",
             JSONObject().put("saved", saved),
             timeoutMs
