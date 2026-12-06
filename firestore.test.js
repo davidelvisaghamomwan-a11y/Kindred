@@ -1706,7 +1706,6 @@ test("Admin email fallback requires a verified email and admin-doc access still 
   const approve = adminDb.batch();
   approve.update(verificationRef, {
     verificationStatus: "VERIFIED",
-    paymentStatus: "ACTIVE",
     updatedAt: approveTs,
   });
   approve.update(profileRef, {
@@ -1731,7 +1730,6 @@ test("Admin email fallback requires a verified email and admin-doc access still 
   const revoke = adminDb.batch();
   revoke.update(verificationRef, {
     verificationStatus: "REVOKED",
-    paymentStatus: "EXPIRED",
     updatedAt: revokeTs,
   });
   revoke.update(profileRef, {
@@ -1776,8 +1774,6 @@ test("Admin moderator-verification flow still works while non-admins cannot use 
       selfieDataUrl: "https://example.com/selfie.jpg",
       selfieCaptured: true,
       selfieCapturedAt: pastDate(650),
-      billingPurchaseToken: "MODERATOR_AUTO_VERIFIED",
-      paymentStatus: "MODERATOR_VERIFIED",
       verificationStatus: "VERIFIED",
       updatedAt: verifyTs,
     }
@@ -1796,8 +1792,6 @@ test("Admin moderator-verification flow still works while non-admins cannot use 
       userId: BOB_UID,
       phoneVerified: true,
       selfieCaptured: true,
-      billingPurchaseToken: "tok_self_granted",
-      paymentStatus: "MODERATOR_VERIFIED",
       verificationStatus: "VERIFIED",
       updatedAt: pastDate(400),
     })
@@ -1842,14 +1836,12 @@ test("Verification badges cannot be forged through geoCells or self-assigned mod
         userId: ALICE_UID,
         phoneVerified: true,
         selfieCaptured: true,
-        billingPurchaseToken: "tok_self_granted",
-        paymentStatus: "MODERATOR_VERIFIED",
         verificationStatus: "VERIFIED",
         updatedAt: pastDate(800),
       })
   );
 
-  // A fabricated ACTIVE payment token still cannot mark the record VERIFIED.
+  // A user cannot self-approve after completing phone and selfie checks.
   await assertFails(
     aliceDb
       .collection("users")
@@ -1860,8 +1852,6 @@ test("Verification badges cannot be forged through geoCells or self-assigned mod
         userId: ALICE_UID,
         phoneVerified: true,
         selfieCaptured: true,
-        billingPurchaseToken: "fake_play_token_12345",
-        paymentStatus: "ACTIVE",
         verificationStatus: "VERIFIED",
         updatedAt: pastDate(800),
       })
@@ -1877,7 +1867,6 @@ test("Verification badges cannot be forged through geoCells or self-assigned mod
         userId: ALICE_UID,
         phoneVerified: true,
         selfieCaptured: true,
-        paymentStatus: "ACTIVE",
         verificationStatus: "VERIFIED",
         updatedAt: pastDate(800),
       })
@@ -2090,7 +2079,6 @@ test("Global Test Community protects isTestAccount spoofing, blocks test verific
       userId: "tc_global_01",
       phoneVerified: true,
       selfieCaptured: true,
-      paymentStatus: "NONE",
       verificationStatus: "DRAFT",
       updatedAt: pastDate(400),
     })
