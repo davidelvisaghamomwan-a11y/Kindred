@@ -54,6 +54,7 @@ export async function handleD1ProfileRequest(request: Request, env: Env, deps: A
   }
   const now=new Date(deps.nowMs).toISOString();
   const previousUsername=typeof existingProfile.username==="string"?existingProfile.username.trim().toLowerCase():"";
+  if(profile.username!==undefined && typeof profile.username!=="string") throw new HttpError(400,"INVALID_USERNAME","Username must be a string.");
   const username=typeof profile.username==="string"?profile.username.trim().toLowerCase():"";
   if(username!==previousUsername && username) {
    const month=now.slice(0,7), previousMonth=typeof existingProfile.usernameChangeMonth==="string"?existingProfile.usernameChangeMonth:"";
@@ -63,7 +64,7 @@ export async function handleD1ProfileRequest(request: Request, env: Env, deps: A
    profile.usernameChangeMonth=month;
    profile.usernameChangesInMonth=nextCount;
   }
-  if(username && !/^[a-z0-9._]{3,30}$/.test(username)) throw new HttpError(400,"INVALID_USERNAME","Username must be 3–30 characters using letters, numbers, dots or underscores.");
+  if(username && !/^(?=.{3,30}$)[a-z0-9_](?:[a-z0-9_]|\\.[a-z0-9_])*$/.test(username)) throw new HttpError(400,"INVALID_USERNAME","Username must be 3–30 characters using letters, numbers, dots or underscores.");
   const stmts=[
    env.DB.prepare("INSERT INTO users(uid,email,created_at,updated_at) VALUES(?,?,?,?) ON CONFLICT(uid) DO UPDATE SET email=COALESCE(excluded.email,users.email),updated_at=excluded.updated_at").bind(user.uid,user.email??null,now,now),
    env.DB.prepare("INSERT INTO public_profiles(uid,username,discoverable,suspended,photos_visibility,videos_visibility,info_visibility,geohash,geohash3,geohash4,test_community_id,payload,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET username=excluded.username,discoverable=excluded.discoverable,suspended=excluded.suspended,photos_visibility=excluded.photos_visibility,videos_visibility=excluded.videos_visibility,info_visibility=excluded.info_visibility,geohash=excluded.geohash,geohash3=excluded.geohash3,geohash4=excluded.geohash4,test_community_id=excluded.test_community_id,payload=excluded.payload,updated_at=excluded.updated_at").bind(user.uid,username||null,profile.discoverable===false?0:1,profile.suspended===true?1:0,profile.photosVisibility??"EVERYONE",profile.videosVisibility??"EVERYONE",profile.infoVisibility??"EVERYONE",profile.geohash??null,profile.geohash3??null,profile.geohash4??null,profile.testCommunityId??null,serializedProfile,now,now),
