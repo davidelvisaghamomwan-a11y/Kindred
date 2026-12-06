@@ -113,6 +113,8 @@ import com.example.model.VideoPost
 import com.example.model.VisibilityLevel
 import com.example.ui.components.HighlightViewerDialog
 import com.example.ui.components.GiftSendDialog
+import com.example.ui.components.GiftBalanceCard
+import com.example.ui.components.GiftWalletDialog
 import com.example.ui.components.PartnerPhotoGalleryDialog
 import com.example.ui.components.ProfileAvatarImage
 import com.example.ui.components.ProfilePostStreamDialog
@@ -164,6 +166,8 @@ fun UserProfileDetailScreen(
     onMessageClick: (PublicProfile) -> Unit,
     giftWallet: GiftWalletUiState = GiftWalletUiState(),
     onSendGift: (recipientUid: String, amountCoins: Long, message: String, onComplete: (Boolean, String?) -> Unit) -> Unit = { _, _, _, done -> done(false, "Gifting is not available right now.") },
+    onRefreshGiftWallet: () -> Unit = {},
+    onRequestGiftWithdrawal: (Long) -> Unit = {},
     onToggleFollow: () -> Unit = {},
     onToggleLike: () -> Unit = {},
     onToggleFavorite: () -> Unit = {},
@@ -192,8 +196,17 @@ fun UserProfileDetailScreen(
     val context = LocalContext.current
     val isOwner = profile.userId == currentUserId
     var showGiftDialog by remember(profile.userId) { mutableStateOf(false) }
+    var showGiftWalletDialog by remember(profile.userId) { mutableStateOf(false) }
     var giftSendError by remember(profile.userId) { mutableStateOf<String?>(null) }
     val isPrivateAccount = profile.isPrivateAccount()
+    if (showGiftWalletDialog && isOwner) {
+        GiftWalletDialog(
+            wallet = giftWallet,
+            onDismiss = { showGiftWalletDialog = false },
+            onRequestWithdrawal = onRequestGiftWithdrawal,
+            onRefresh = onRefreshGiftWallet
+        )
+    }
     if (showGiftDialog && !isOwner) {
         GiftSendDialog(
             recipientName = profile.displayName.ifBlank { "this member" },
@@ -639,8 +652,17 @@ fun UserProfileDetailScreen(
                             )
                         }
 
-                        // Gift button belongs directly beneath another member's bio.
-                        if (!isOwner) {
+                        // Other members can be gifted; the owner sees their own gift balance.
+                        if (isOwner) {
+                            GiftBalanceCard(
+                                wallet = giftWallet,
+                                onClick = {
+                                    onRefreshGiftWallet()
+                                    showGiftWalletDialog = true
+                                },
+                                modifier = Modifier.padding(top = 8.dp).testTag("user_detail_gift_balance_card")
+                            )
+                        } else {
                             OutlinedButton(
                                 onClick = {
                                     giftSendError = null
