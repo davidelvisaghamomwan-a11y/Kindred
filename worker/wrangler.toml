@@ -24,8 +24,7 @@ bucket_name = "kindred-private"
 
 [[kv_namespaces]]
 binding = "FEED_KV"
-# Replace with your actual Cloudflare KV namespace ID created via: wrangler kv:namespace create FEED_KV
-id = "placeholder_feed_kv_namespace_id"
+id = "aae855149fcd47c19ebb3260d5e7efa6"
 
 # Required secrets (configure via `wrangler secret put <NAME>` or Cloudflare Dashboard):
 # - CLOUDINARY_API_KEY
