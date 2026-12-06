@@ -94,8 +94,11 @@ export async function handleD1StoryRequest(request: Request, env: Env, deps: Sto
       testCommunityId:typeof profile.testCommunityId==="string"?profile.testCommunityId:"",
       createdAt:iso(now),
     };
-    await db.prepare("INSERT INTO stories(id,author_uid,media_type,expires_at,expires_at_ms,test_community_id,created_at,payload) VALUES(?,?,?,?,?,?,?,?)")
-      .bind(id,user.uid,mediaType,iso(expiresAtMs),expiresAtMs,payload.testCommunityId||null,iso(now),JSON.stringify(payload)).run();
+    await db.batch([
+      db.prepare("INSERT INTO stories(id,author_uid,media_type,expires_at,expires_at_ms,test_community_id,created_at,payload) VALUES(?,?,?,?,?,?,?,?)")
+        .bind(id,user.uid,mediaType,iso(expiresAtMs),expiresAtMs,payload.testCommunityId||null,iso(now),JSON.stringify(payload)),
+      db.prepare("INSERT INTO story_views(story_id,viewer_uid,viewed_at) VALUES(?,?,?)").bind(id,user.uid,iso(now)),
+    ]);
     return json({ok:true,id,story:payload},201);
   }
 
