@@ -4,6 +4,7 @@ import android.util.Log
 import com.example.model.FeedPost
 import com.example.model.PublicProfile
 import com.example.model.VideoPost
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import com.google.firebase.Timestamp
@@ -166,14 +167,20 @@ class CloudflareWorkerFeedDataSource(
             result.fold(
                 onSuccess = { payload ->
                     val posts = parseD1FeedPostsPayload(payload, viewerUid, KindredMediaConfig.defaultBaseUrl())
-                    if (posts.isNotEmpty()) socialRepo?.submitExternalRefreshedFeedPosts(posts)
-                    Result.success(posts)
+                    if (posts.isNotEmpty()) {
+                        socialRepo?.submitExternalRefreshedFeedPosts(posts)
+                        Result.success(posts)
+                    } else {
+                        fallbackSource.fetchFeedPosts(viewerUid)
+                    }
                 },
                 onFailure = {
                     Log.w(TAG, "Authenticated D1 feed fetch failed; falling back to Firestore", it)
                     fallbackSource.fetchFeedPosts(viewerUid)
                 }
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Authenticated D1 feed exception; falling back to Firestore", e)
             fallbackSource.fetchFeedPosts(viewerUid)
@@ -187,14 +194,20 @@ class CloudflareWorkerFeedDataSource(
             result.fold(
                 onSuccess = { payload ->
                     val reels = parseD1ReelsPayload(payload, viewerUid, KindredMediaConfig.defaultBaseUrl())
-                    if (reels.isNotEmpty()) socialRepo?.submitExternalRefreshedVideoFeed(reels)
-                    Result.success(reels)
+                    if (reels.isNotEmpty()) {
+                        socialRepo?.submitExternalRefreshedVideoFeed(reels)
+                        Result.success(reels)
+                    } else {
+                        fallbackSource.fetchVideoFeed(viewerUid)
+                    }
                 },
                 onFailure = {
                     Log.w(TAG, "Authenticated D1 reels fetch failed; falling back to Firestore", it)
                     fallbackSource.fetchVideoFeed(viewerUid)
                 }
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Authenticated D1 reels exception; falling back to Firestore", e)
             fallbackSource.fetchVideoFeed(viewerUid)
