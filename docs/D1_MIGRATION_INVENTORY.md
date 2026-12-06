@@ -249,3 +249,11 @@ The first Worker CI run exposed two Firestore query-shape type errors in `feedWo
 - Story item snapshots are allow-listed and must reference media owned by the highlight owner in their R2 stories folder. Referenced media must exist in R2; inline base64 content is rejected.
 - Expired-story cleanup and manual story deletion now retain media keys still referenced by persistent highlights. This prevents a 24-hour story expiry from breaking a saved highlight.
 - Android `KindredMediaApiClient` has authenticated highlight adapters and tests. The production highlight repository remains on Firestore pending full parity and import validation.
+
+## Android feed adapter and final privacy parity notes
+
+- `CloudflareWorkerFeedDataSource` now has an authenticated D1 read adapter for posts and reels. It maps R2 object keys to Worker media URLs and preserves viewer like/save state, test-account metadata, and timestamps.
+- The adapter remains disabled by default. When enabled for testing, it falls back to Firestore on D1 errors or empty results. Discovery remains on Firestore because a secure D1 discovery query is not yet implemented.
+- The legacy unauthenticated `/feed` and `/reels` snapshot calls were removed from the Android adapter. No viewer UID is sent as an authorization claim; the Worker derives it from the verified Firebase token.
+- D1 post, comment, and story responses now independently enforce photo and info section visibility for author metadata, in addition to private-account, block, and test-community checks. Moderators/admins retain the staff bypass.
+- Android unit tests are now blocking and run before any main-branch APK release. APK builds are limited to Android source/build configuration changes; Worker-only changes no longer queue redundant APK builds.
