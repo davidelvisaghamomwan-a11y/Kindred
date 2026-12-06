@@ -28,7 +28,7 @@ export function d1PostVisibilityAllowed(level: unknown, follower: boolean, isSta
   if (normalized === "FOLLOWERS_ONLY" || normalized === "FRIENDS_ONLY" || normalized === "MATCHES_AND_FRIENDS") return follower;
   return false;
 }
-function validStorageKey(value: unknown): value is string {
+export function isValidD1PostStorageKey(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 1024 &&
     !value.startsWith("/") && !value.includes("..") && !/^https?:\/\//i.test(value) &&
     !/^data:/i.test(value) && !value.includes("\\");
@@ -40,11 +40,11 @@ function safePostPayload(input: Record<string, unknown>, author: Record<string, 
   const mediaType = typeof input.mediaType === "string" ? input.mediaType.toUpperCase() : "NONE";
   if (!["NONE", "PHOTO", "VIDEO", "CAROUSEL"].includes(mediaType)) throw new HttpError(400, "INVALID_MEDIA_TYPE", "Unsupported post media type.");
   const paths = Array.isArray(input.mediaStoragePaths) ? input.mediaStoragePaths : [];
-  if (paths.length > 10 || paths.some(path => !validStorageKey(path))) throw new HttpError(400, "INVALID_MEDIA_REFERENCE", "Post media must use valid R2 object keys.");
+  if (paths.length > 10 || paths.some(path => !isValidD1PostStorageKey(path))) throw new HttpError(400, "INVALID_MEDIA_REFERENCE", "Post media must use valid R2 object keys.");
   const single = input.mediaStoragePath;
-  if (single !== undefined && single !== null && !validStorageKey(single)) throw new HttpError(400, "INVALID_MEDIA_REFERENCE", "Post media must use a valid R2 object key.");
+  if (single !== undefined && single !== null && !isValidD1PostStorageKey(single)) throw new HttpError(400, "INVALID_MEDIA_REFERENCE", "Post media must use a valid R2 object key.");
   const thumb = input.thumbnailStoragePath;
-  if (thumb !== undefined && thumb !== null && !validStorageKey(thumb)) throw new HttpError(400, "INVALID_MEDIA_REFERENCE", "Post thumbnail must use a valid R2 object key.");
+  if (thumb !== undefined && thumb !== null && !isValidD1PostStorageKey(thumb)) throw new HttpError(400, "INVALID_MEDIA_REFERENCE", "Post thumbnail must use a valid R2 object key.");
   if (mediaType !== "NONE" && !single && paths.length === 0) throw new HttpError(400, "MEDIA_REQUIRED", "Upload media to R2 before creating this post.");
   return {
     userId: "", // filled with verified UID by caller
