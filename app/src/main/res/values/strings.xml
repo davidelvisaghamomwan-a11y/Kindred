@@ -90,6 +90,8 @@
     <string name="verification_retake_selfie">Retake Selfie</string>
     <string name="verification_subscribe_cta">Subscribe &amp; Activate Blue Tick</string>
     <string name="verification_restore_cta">Restore Subscription</string>
+    <string name="location_gate_title">Turn on your location</string>
+    <string name="location_gate_subtitle">Share your location to discover people nearby and show your city on your profile.</string>
     <string name="story_back_to_picker_cd">Back to media picker</string>
     <string name="story_more_options_cd">More story options</string>
     <string name="story_add_text_cd">Add text layer</string>
