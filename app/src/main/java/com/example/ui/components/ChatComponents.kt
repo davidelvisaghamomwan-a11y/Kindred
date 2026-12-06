@@ -1050,7 +1050,7 @@ internal fun PartnerProfileQuickSheet(
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .clickable(enabled = profilePhoto.isNotBlank()) { showProfilePhoto = true }
+                    .clickable(enabled = profilePhoto?.isNotBlank() == true) { showProfilePhoto = true }
                     .testTag("partner_sheet_avatar")
             ) {
                 ProfileAvatarImage(
