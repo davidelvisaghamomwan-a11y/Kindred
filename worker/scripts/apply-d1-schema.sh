@@ -29,7 +29,7 @@ fi
 
 if [[ "${CONFIRM_KINDRED_D1_SCHEMA:-}" != "apply" ||
       "${CONFIRM_KINDRED_D1_DATABASE_ID:-}" != "$EXPECTED_DATABASE_ID" ]]; then
-  cat >&2 <<'NOTICE'
+  cat >&2 <<NOTICE
 Safety check: this will apply the initial Kindred schema to the REMOTE
 Cloudflare D1 database named kindred-social-db.
 
