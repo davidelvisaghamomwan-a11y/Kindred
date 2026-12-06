@@ -4,7 +4,7 @@ import {
   getCloudinaryConfig,
   uploadPublicMediaToCloudinary,
 } from "./cloudinary.ts";
-import { HttpFirebaseAdminBackend, verifyAdminRequest } from "./firebaseAdmin.ts";
+import { hasAdminOrModeratorRecord, HttpFirebaseAdminBackend, verifyAdminRequest } from "./firebaseAdmin.ts";
 import type { FirebaseAdminBackend } from "./firebaseAdmin.ts";
 import { extractBearerToken, verifyFirebaseIdToken } from "./firebaseAuth.ts";
 import { createSignedPrivateMediaUrl, verifySignedPrivateMediaParams } from "./signing.ts";
@@ -630,7 +630,16 @@ export async function handleRequest(
     }
 
     if (path.startsWith("/v1/profile")) {
-      return await handleD1ProfileRequest(request, env, { nowMs: deps.nowMs?.() ?? Date.now(), nowSec: deps.nowSec, fetcher: deps.fetcher, overrideKeyByKid: deps.overrideKeyByKid });
+      const backend = resolveAdminBackend(env, deps);
+      return await handleD1ProfileRequest(request, env, {
+        nowMs: deps.nowMs?.() ?? Date.now(),
+        nowSec: deps.nowSec,
+        fetcher: deps.fetcher,
+        overrideKeyByKid: deps.overrideKeyByKid,
+        // Keep existing Firestore staff records authoritative until the staff
+        // directory is explicitly migrated into D1.
+        isStaff: (uid) => hasAdminOrModeratorRecord(backend, uid),
+      });
     }
 
     if ((method === "POST" || method === "PUT") && path === "/media/upload") {
