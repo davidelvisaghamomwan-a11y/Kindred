@@ -4,12 +4,7 @@ import android.util.Log
 import com.example.model.FeedPost
 import com.example.model.PublicProfile
 import com.example.model.VideoPost
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import org.json.JSONArray
 import org.json.JSONObject
 import com.google.firebase.Timestamp
 import java.net.URLEncoder
@@ -160,8 +155,6 @@ class FirestoreFeedAndDiscoveryDataSource(
 class CloudflareWorkerFeedDataSource(
     private val fallbackSource: FeedAndDiscoveryDataSource,
     private val socialRepo: SocialAndMediaRepository? = null,
-    private val kindRepo: KindredRepository? = null,
-    private val httpClient: OkHttpClient = KindredMediaApiClient.defaultOkHttpClient(),
     private val d1ApiClient: KindredMediaApiClient = KindredMediaApiClient()
 ) : FeedAndDiscoveryDataSource {
     private val TAG = "CloudflareWorkerFeed"
@@ -213,131 +206,5 @@ class CloudflareWorkerFeedDataSource(
         return fallbackSource.fetchDiscoverableProfiles(userId)
     }
 
-    private fun parseFeedPostsJson(jsonStr: String): List<FeedPost> {
-        if (jsonStr.isBlank()) return emptyList()
-        return try {
-            val array = JSONArray(jsonStr)
-            val list = mutableListOf<FeedPost>()
-            for (i in 0 until array.length()) {
-                val obj = array.optJSONObject(i) ?: continue
-                val id = obj.optString("id", "")
-                val userId = obj.optString("userId", "")
-                val authorId = obj.optString("authorId", userId)
-                val authorName = obj.optString("authorName", "")
-                val authorPhoto = if (obj.has("authorPhoto") && !obj.isNull("authorPhoto")) obj.optString("authorPhoto") else null
-                val authorCountry = if (obj.has("authorCountry") && !obj.isNull("authorCountry")) obj.optString("authorCountry") else null
-                val authorCity = if (obj.has("authorCity") && !obj.isNull("authorCity")) obj.optString("authorCity") else null
-                val caption = obj.optString("caption", "")
-                val mediaType = obj.optString("mediaType", "NONE")
-                val mediaUrl = if (obj.has("mediaUrl") && !obj.isNull("mediaUrl")) obj.optString("mediaUrl") else null
-                val mediaDataUrl = if (obj.has("mediaDataUrl") && !obj.isNull("mediaDataUrl")) obj.optString("mediaDataUrl") else null
-                val thumbnailDataUrl = if (obj.has("thumbnailDataUrl") && !obj.isNull("thumbnailDataUrl")) obj.optString("thumbnailDataUrl") else null
-                val location = obj.optString("location", "")
-                val likesCount = obj.optLong("likesCount", 0L)
-                val commentCount = obj.optLong("commentCount", 0L)
-                list.add(
-                    FeedPost(
-                        id = id,
-                        postId = id,
-                        userId = userId,
-                        authorId = authorId,
-                        authorName = authorName,
-                        authorPhoto = authorPhoto,
-                        authorCountry = authorCountry,
-                        authorCity = authorCity,
-                        caption = caption,
-                        mediaType = mediaType,
-                        mediaUrl = mediaUrl,
-                        mediaDataUrl = mediaDataUrl,
-                        thumbnailDataUrl = thumbnailDataUrl,
-                        location = location,
-                        likesCount = likesCount,
-                        commentCount = commentCount
-                    )
-                )
-            }
-            list
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to parse feed posts JSON from Cloudflare Worker", e)
-            emptyList()
-        }
-    }
 
-    private fun parseVideoPostsJson(jsonStr: String): List<VideoPost> {
-        if (jsonStr.isBlank()) return emptyList()
-        return try {
-            val array = JSONArray(jsonStr)
-            val list = mutableListOf<VideoPost>()
-            for (i in 0 until array.length()) {
-                val obj = array.optJSONObject(i) ?: continue
-                val id = obj.optString("id", "")
-                val userId = obj.optString("userId", "")
-                val authorName = obj.optString("authorName", "")
-                val authorPhoto = if (obj.has("authorPhoto") && !obj.isNull("authorPhoto")) obj.optString("authorPhoto") else null
-                val caption = obj.optString("caption", "")
-                val mediaDataUrl = if (obj.has("mediaDataUrl") && !obj.isNull("mediaDataUrl")) obj.optString("mediaDataUrl") else null
-                val thumbnailDataUrl = if (obj.has("thumbnailDataUrl") && !obj.isNull("thumbnailDataUrl")) obj.optString("thumbnailDataUrl") else null
-                val mediaDurationSec = obj.optLong("mediaDurationSec", 0L)
-                val commentCount = obj.optLong("commentCount", 0L)
-                val isSponsored = obj.optBoolean("isSponsored", false)
-                list.add(
-                    VideoPost(
-                        id = id,
-                        userId = userId,
-                        authorName = authorName,
-                        authorPhoto = authorPhoto,
-                        caption = caption,
-                        mediaDataUrl = mediaDataUrl,
-                        thumbnailDataUrl = thumbnailDataUrl,
-                        mediaDurationSec = mediaDurationSec,
-                        commentCount = commentCount,
-                        isSponsored = isSponsored
-                    )
-                )
-            }
-            list
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to parse video posts JSON from Cloudflare Worker", e)
-            emptyList()
-        }
-    }
-
-    private fun parsePublicProfilesJson(jsonStr: String): List<PublicProfile> {
-        if (jsonStr.isBlank()) return emptyList()
-        return try {
-            val array = JSONArray(jsonStr)
-            val list = mutableListOf<PublicProfile>()
-            for (i in 0 until array.length()) {
-                val obj = array.optJSONObject(i) ?: continue
-                val id = obj.optString("id", "")
-                val userId = obj.optString("userId", id)
-                val displayName = obj.optString("displayName", "Kindred Member")
-                val age = obj.optLong("age", 25L)
-                val bio = obj.optString("bio", "")
-                val cityLabel = obj.optString("cityLabel", "")
-                val country = obj.optString("country", "")
-                val photoDataUrl = if (obj.has("photoDataUrl") && !obj.isNull("photoDataUrl")) obj.optString("photoDataUrl") else null
-                val discoverable = obj.optBoolean("discoverable", true)
-                val isVerified = obj.optBoolean("isVerified", false)
-                list.add(
-                    PublicProfile(
-                        id = id.ifBlank { userId },
-                        userId = userId,
-                        displayName = displayName,
-                        age = age,
-                        bio = bio,
-                        cityLabel = cityLabel,
-                        country = country,
-                        photoDataUrl = photoDataUrl,
-                        discoverable = discoverable,
-                        isVerified = isVerified
-                    )
-                )
-            }
-            list
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to parse discovery profiles JSON from Cloudflare Worker", e)
-            emptyList()
-        }
-    }
 }
