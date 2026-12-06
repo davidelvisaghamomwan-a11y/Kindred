@@ -48,9 +48,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Verified
-import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -59,7 +57,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -68,7 +65,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -100,17 +96,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
-import com.example.model.BlueTickPlan
 import com.example.model.ProfileVerificationRecord
 import com.example.model.PublicProfile
 import com.example.ui.components.KindredVerifiedBlue
@@ -119,8 +112,6 @@ import com.example.ui.components.VerifiedBadgeIcon
 import com.example.ui.theme.EmeraldMint
 import com.example.util.MediaImageHelper
 import com.example.verification.CountryDialCode
-import com.example.verification.KindredBillingManager
-import com.example.verification.KindredBillingUiState
 import com.example.verification.PhoneOtpSendResult
 import com.example.verification.PhoneVerificationHelper
 import com.google.firebase.Firebase
@@ -145,54 +136,13 @@ fun VerificationScreen(
     onBack: () -> Unit,
     onPhoneVerified: (rawPhoneE164: String, onDone: (Boolean, String?) -> Unit) -> Unit,
     onSubmitSelfie: (selfieDataUrl: String, onDone: (Boolean, String?) -> Unit) -> Unit,
-    onActivateSubscription: (
-        plan: BlueTickPlan,
-        priceDisplay: String,
-        purchaseToken: String,
-        orderId: String,
-        onDone: (Boolean, String?) -> Unit
-    ) -> Unit,
     onStatusMessage: (String) -> Unit = {},
-    enableBillingClient: Boolean = true,
     initialLinkedAccountPhone: String? = null,
     isModerator: Boolean = false
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val scope = rememberCoroutineScope()
-
-    val billingManager = remember(enableBillingClient) {
-        if (!enableBillingClient) {
-            null
-        } else {
-            runCatching {
-                KindredBillingManager(context) { payload ->
-                    onActivateSubscription(
-                        payload.plan,
-                        payload.formattedPrice,
-                        payload.purchaseToken,
-                        payload.orderId
-                    ) { success, err ->
-                        if (!success && !err.isNullOrBlank()) {
-                            onStatusMessage(err)
-                        }
-                    }
-                }
-            }.getOrNull()
-        }
-    }
-
-    LaunchedEffect(billingManager) {
-        billingManager?.startConnectionAndLoadPlans()
-    }
-    DisposableEffect(billingManager) {
-        onDispose {
-            billingManager?.release()
-        }
-    }
-
-    val billingState by (billingManager?.uiState?.collectAsStateWithLifecycle()
-        ?: remember { mutableStateOf(KindredBillingUiState()) })
 
     val firebasePhoneNumber = remember(initialLinkedAccountPhone) {
         initialLinkedAccountPhone ?: runCatching { Firebase.auth.currentUser?.phoneNumber }.getOrNull()
@@ -201,9 +151,7 @@ fun VerificationScreen(
     val isPhoneVerified = verification?.phoneVerified == true
     val isSelfieCaptured = verification?.selfieCaptured == true
     val isFullyVerified = myProfile?.isVerified == true || verification?.isFullyVerified == true
-    val isPendingReview = !isFullyVerified &&
-        verification?.verificationStatus == "IN_PROGRESS" &&
-        verification?.paymentStatus == "ACTIVE"
+    val isPendingReview = !isFullyVerified && verification?.verificationStatus == "IN_PROGRESS"
 
     // Auto-sync linked Firebase phone number if the user already verified via Firebase Auth
     LaunchedEffect(firebasePhoneNumber, isPhoneVerified) {
@@ -230,17 +178,6 @@ fun VerificationScreen(
     var systemCameraOutputUri by remember { mutableStateOf<Uri?>(null) }
     var pendingPreviewDataUrl by remember { mutableStateOf<String?>(null) }
     var selfieError by remember { mutableStateOf<String?>(null) }
-
-    // Step 3 state (Blue Tick plans)
-    var selectedPlan by remember(verification?.planId) {
-        mutableStateOf(
-            if (!verification?.planId.isNullOrBlank()) {
-                BlueTickPlan.fromPlanId(verification?.planId)
-            } else {
-                BlueTickPlan.QUARTERLY_BLUE
-            }
-        )
-    }
 
     fun processCapturedUri(uri: Uri) {
         scope.launch {
@@ -421,9 +358,7 @@ fun VerificationScreen(
                                 }
                                 Text(
                                     text = if (isFullyVerified) {
-                                        val activeTier = verification?.planTitle?.takeIf { it.isNotBlank() }
-                                            ?: BlueTickPlan.fromTier(myProfile?.verifiedTier).title
-                                        "Verified Blue Tick Active • $activeTier"
+                                        "Verified Blue Tick Active"
                                     } else if (isPendingReview) {
                                         "Blue Tick payment received • Awaiting admin review"
                                     } else {
@@ -852,220 +787,33 @@ fun VerificationScreen(
                     }
                 }
 
-                // STEP 3: BLUE TICK PAYMENT PLAN (GOOGLE PLAY BILLING)
                 Card(
+                    modifier = Modifier.testTag("verification_review_info"),
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
                 ) {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(
                                 imageVector = Icons.Filled.Verified,
                                 contentDescription = null,
                                 tint = if (isFullyVerified) EmeraldMint else KindredVerifiedBlue
                             )
-                            Text(
-                                text = stringResource(R.string.verification_step_plan),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (isFullyVerified) {
-                                Surface(
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = KindredVerifiedBlue.copy(alpha = 0.16f)
-                                ) {
-                                    Text(
-                                        text = "Active",
-                                        color = KindredVerifiedBlue,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
+                            Text("Verification review", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         }
-
-                        if (isModerator) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = KindredVerifiedBlue.copy(alpha = 0.12f),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Verified,
-                                        contentDescription = null,
-                                        tint = KindredVerifiedBlue
-                                    )
-                                    Text(
-                                        text = "Moderator Account: Blue Tick verification is granted automatically and free of charge.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = KindredVerifiedBlue,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            }
-                        } else {
-                            Text(
-                                text = "Choose a subscription plan processed through Google Play Billing (€1.99) to activate your Blue Tick badge.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-
-                            BlueTickPlan.entries.forEach { plan ->
-                                val offer = billingState.offers[plan]
-                                val priceDisplay = offer?.formattedPrice ?: plan.defaultPriceDisplay
-                                val isSelected = selectedPlan == plan
-                                BlueTickPlanCard(
-                                    plan = plan,
-                                    priceDisplay = priceDisplay,
-                                    selected = isSelected,
-                                    onSelect = { selectedPlan = plan }
-                                )
-                            }
-                        }
-
-                        val billingInfoMessage = billingState.lastError ?: billingState.storeAvailabilityMessage
-                        if (!isModerator && !billingInfoMessage.isNullOrBlank()) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("verification_billing_status_banner")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.Top,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Info,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = billingInfoMessage,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            }
-                        }
-
-                        if (!isPhoneVerified || !isSelfieCaptured) {
-                            Text(
-                                text = "Complete Step 1 (Phone OTP) and Step 2 (Live Selfie) above to unlock verification activation.",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.testTag("verification_prerequisites_hint")
-                            )
-                        }
-
-                        if (isPendingReview) {
-                            Text(
-                                text = "Your Blue Tick request has been submitted for admin review. You will receive the badge once it is approved.",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = KindredVerifiedBlue,
-                                modifier = Modifier.testTag("verification_pending_review_hint")
-                            )
-                        }
-
-                        Button(
-                            onClick = {
-                                if (isModerator) {
-                                    onActivateSubscription(
-                                        selectedPlan,
-                                        "Free",
-                                        "MODERATOR_AUTO_VERIFIED",
-                                        "MODERATOR_FREE"
-                                    ) { success, err ->
-                                        if (!success && !err.isNullOrBlank()) {
-                                            onStatusMessage(err)
-                                        }
-                                    }
-                                } else {
-                                    val hostActivity = activity
-                                    if (hostActivity == null || billingManager == null) {
-                                        onStatusMessage("Google Play Billing requires an active Android device session.")
-                                    } else {
-                                        billingManager.clearError()
-                                        billingManager.launchSubscriptionPurchase(hostActivity, selectedPlan)
-                                    }
-                                }
+                        Text(
+                            text = when {
+                                isFullyVerified -> "Your Kindred verification is active."
+                                isPendingReview -> "Your verification application is awaiting moderator review."
+                                isPhoneVerified && isSelfieCaptured -> "Your phone and selfie have been submitted. Kindred moderators can review your application. Verification is free."
+                                else -> "Complete phone verification and submit your selfie. Kindred verification is free; no subscription or payment is required."
                             },
-                            enabled = isPhoneVerified &&
-                                isSelfieCaptured &&
-                                !isBusy &&
-                                !billingState.isLaunchingPurchase &&
-                                !isFullyVerified &&
-                                !isPendingReview,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = KindredVerifiedBlue,
-                                contentColor = Color.White
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .minimumInteractiveComponentSize()
-                                .testTag("verification_subscribe_button")
-                        ) {
-                            if (billingState.isLaunchingPurchase || isBusy) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    color = Color.White,
-                                    strokeWidth = 2.dp
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                            }
-                            Text(
-                                text = if (isFullyVerified) {
-                                    "Blue Tick Active (${verification?.planTitle?.ifBlank { selectedPlan.title } ?: selectedPlan.title})"
-                                } else if (isPendingReview) {
-                                    "Blue Tick Pending Review"
-                                } else if (isModerator) {
-                                    "Activate Moderator Blue Tick (Free)"
-                                } else {
-                                    val price = billingState.offers[selectedPlan]?.formattedPrice ?: selectedPlan.defaultPriceDisplay
-                                    "${stringResource(R.string.verification_subscribe_cta)} • $price"
-                                },
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-
-                        if (!isModerator) {
-                            OutlinedButton(
-                                onClick = { billingManager?.restoreSubscriptions() },
-                                enabled = billingManager != null && !isBusy,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("verification_restore_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(stringResource(R.string.verification_restore_cta))
-                            }
-                        }
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
 
@@ -1200,94 +948,6 @@ private fun VerificationStepPill(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-        }
-    }
-}
-
-@Composable
-private fun BlueTickPlanCard(
-    plan: BlueTickPlan,
-    priceDisplay: String,
-    selected: Boolean,
-    onSelect: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = if (selected) KindredVerifiedBlue.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            width = if (selected) 2.dp else 1.dp,
-            color = if (selected) KindredVerifiedBlue else MaterialTheme.colorScheme.outlineVariant
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onSelect)
-            .testTag("verification_plan_card_${plan.planId}")
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = plan.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = KindredVerifiedBlue.copy(alpha = 0.16f)
-                        ) {
-                            Text(
-                                text = plan.savingsBadge,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = KindredVerifiedBlue,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                    Text(
-                        text = plan.billingPeriodLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Text(
-                    text = priceDisplay,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = if (selected) KindredVerifiedBlue else MaterialTheme.colorScheme.onSurface
-                )
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-            plan.features.forEach { feature ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Check,
-                        contentDescription = null,
-                        tint = KindredVerifiedBlue,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = feature,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
         }
     }
 }
