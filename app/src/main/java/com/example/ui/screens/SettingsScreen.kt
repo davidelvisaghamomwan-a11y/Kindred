@@ -1035,7 +1035,20 @@ private fun AppUpdatesSheetContent() {
                             style = MaterialTheme.typography.bodySmall
                         )
                         Button(
-                            onClick = { AppUpdateChecker.openExternalUpdateUrl(context, downloadUrl) },
+                            onClick = {
+                                val apkUrl = res.release.apkDownloadUrl
+                                if (apkUrl != null) {
+                                    val downloadId = AppUpdateChecker.downloadUpdate(context, apkUrl, res.release.title)
+                                    val message = if (downloadId != null) {
+                                        "Kindred update is downloading. Open the download notification to install it."
+                                    } else {
+                                        "The update APK could not be downloaded. Please try again later."
+                                    }
+                                    android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
+                                } else {
+                                    AppUpdateChecker.openExternalUpdateUrl(context, res.release.releasePageUrl)
+                                }
+                            },
                             colors = ButtonDefaults.buttonColors(containerColor = EmeraldMint, contentColor = Color.White),
                             modifier = Modifier
                                 .fillMaxWidth()
