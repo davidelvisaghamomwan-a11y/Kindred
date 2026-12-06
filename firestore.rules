@@ -1395,7 +1395,39 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      match /mediaChunks/{chunkId} {
+            match /comments/{commentId} {
+        function storyIsActive() {
+          return exists(/databases/$(database)/documents/stories/$(storyId)) &&
+                 get(/databases/$(database)/documents/stories/$(storyId)).data.expiresAtMs > request.time.toMillis();
+        }
+        allow get, list: if isSignedIn() && isValidId(storyId) && storyIsActive();
+        allow create: if isSignedIn() &&
+                         isValidId(storyId) &&
+                         isValidId(commentId) &&
+                         storyIsActive() &&
+                         request.resource.data.userId == request.auth.uid &&
+                         request.resource.data.postId == storyId &&
+                         request.resource.data.text is string &&
+                         request.resource.data.text.size() > 0 &&
+                         request.resource.data.text.size() <= 500 &&
+                         request.resource.data.authorName is string &&
+                         request.resource.data.authorName.size() <= 40 &&
+                         request.resource.data.likedByUids is list &&
+                         request.resource.data.likedByUids.size() == 0 &&
+                         request.resource.data.createdAt == request.time &&
+                         request.resource.data.keys().hasAll(['postId', 'userId', 'authorName', 'text', 'likedByUids', 'createdAt']) &&
+                         request.resource.data.keys().hasOnly(['postId', 'userId', 'authorName', 'authorPhoto', 'text', 'likedByUids', 'createdAt']) &&
+                         (!('authorPhoto' in request.resource.data) ||
+                           (request.resource.data.authorPhoto is string && request.resource.data.authorPhoto.size() <= 180000));
+        allow update: if false;
+        allow delete: if isSignedIn() &&
+                         storyIsActive() &&
+                         (resource.data.userId == request.auth.uid ||
+                          get(/databases/$(database)/documents/stories/$(storyId)).data.userId == request.auth.uid ||
+                          isAdmin());
+      }
+
+match /mediaChunks/{chunkId} {
         allow get, list: if isSignedIn() && isValidId(storyId);
         allow create: if isSignedIn() &&
                          isValidId(storyId) &&
