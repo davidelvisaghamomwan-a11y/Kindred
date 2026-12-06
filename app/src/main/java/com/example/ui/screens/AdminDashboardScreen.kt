@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.data.KindredMediaApiClient
 import com.example.model.AdminActivityLogRecord
 import com.example.model.BlueTickPlan
 import com.example.model.FeedPost
@@ -77,6 +79,7 @@ import com.example.ui.theme.CoralRose
 import com.example.ui.theme.EmeraldMint
 import com.example.util.MediaImageHelper
 import com.example.util.TestCommunityAnalytics
+import org.json.JSONObject
 
 private sealed interface AdminModerationContentItem {
     val key: String
@@ -169,6 +172,23 @@ fun AdminDashboardScreen(
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var deleteTarget by remember { mutableStateOf<AdminDeleteTarget?>(null) }
+    var infrastructureMetrics by remember { mutableStateOf<JSONObject?>(null) }
+    var infrastructureMetricsError by remember { mutableStateOf<String?>(null) }
+    var infrastructureMetricsLoading by remember { mutableStateOf(false) }
+    var infrastructureRefresh by remember { mutableIntStateOf(0) }
+    val infrastructureApi = remember { KindredMediaApiClient() }
+
+    LaunchedEffect(selectedTab, infrastructureRefresh) {
+        if (selectedTab == 5) {
+            infrastructureMetricsLoading = true
+            infrastructureMetricsError = null
+            infrastructureApi.fetchAdminInfrastructureMetrics().fold(
+                onSuccess = { infrastructureMetrics = it },
+                onFailure = { infrastructureMetricsError = it.message ?: "Unable to load infrastructure metrics." }
+            )
+            infrastructureMetricsLoading = false
+        }
+    }
     val profilesByUid = remember(allProfiles) { allProfiles.associateBy { it.userId } }
     val effectiveGenuineAnalytics = remember(genuineAnalytics, allProfiles, feedPosts, verifications) {
         genuineAnalytics ?: TestCommunityAnalytics.summarizeGenuineAnalytics(
@@ -785,12 +805,10 @@ fun AdminDashboardScreen(
                         else -> {
                             item(key = "admin_storage_health") {
                                 StorageHealthPanel(
-                                    firebaseAuthConnected = true,
-                                    firebaseDataSource = "Firebase remains the sign-in provider; Firestore is retained during migration.",
-                                    d1TableCount = 46,
-                                    d1MigrationState = "Archive migration is in progress; verify live counts below in Cloudflare.",
-                                    publicBucketLabel = "KINDRED_PUBLIC",
-                                    privateBucketLabel = "KINDRED_PRIVATE"
+                                    metrics = infrastructureMetrics,
+                                    loading = infrastructureMetricsLoading,
+                                    error = infrastructureMetricsError,
+                                    onRefresh = { infrastructureRefresh++ }
                                 )
                             }
                         }
@@ -820,65 +838,82 @@ fun AdminDashboardScreen(
 }
 
 @Composable
+@Composable
 private fun StorageHealthPanel(
-    firebaseAuthConnected: Boolean,
-    firebaseDataSource: String,
-    d1TableCount: Int,
-    d1MigrationState: String,
-    publicBucketLabel: String,
-    privateBucketLabel: String
+    metrics: JSONObject?,
+    loading: Boolean,
+    error: String?,
+    onRefresh: () -> Unit
 ) {
+    val firebase = metrics?.optJSONObject("firebase")
+    val d1 = metrics?.optJSONObject("d1")
+    val archive = d1?.optJSONObject("firestoreArchive")
+    val r2 = metrics?.optJSONObject("r2")
+    val publicBucket = r2?.optJSONObject("public")
+    val privateBucket = r2?.optJSONObject("private")
+    fun bucketSummary(bucket: JSONObject?): String {
+        if (bucket == null) return "No live data returned"
+        if (!bucket.optBoolean("connected", false)) return "Not connected"
+        val count = bucket.optLong("objectCount", -1L)
+        val bytes = bucket.optLong("bytes", -1L)
+        if (count < 0 || bytes < 0) return "Connected; object listing unavailable"
+        val size = when {
+            bytes >= 1_073_741_824L -> "%.2f GB".format(bytes / 1_073_741_824.0)
+            bytes >= 1_048_576L -> "%.2f MB".format(bytes / 1_048_576.0)
+            bytes >= 1024L -> "%.2f KB".format(bytes / 1024.0)
+            else -> "$bytes bytes"
+        }
+        return "$count objects • $size" + if (bucket.optBoolean("capped")) " (scan capped)" else ""
+    }
     Column(
         modifier = Modifier.fillMaxWidth().testTag("admin_storage_health_panel"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Storage & Infrastructure", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Storage & Infrastructure", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            OutlinedButton(onClick = onRefresh, enabled = !loading) { Text(if (loading) "Loading…" else "Refresh") }
+        }
         Text(
-            "Operational overview for Firebase, Cloudflare D1 and R2. Sensitive credentials and private object contents are never shown here.",
+            "Live operational overview. Credentials, object keys and private media contents are never displayed.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        if (loading) Text("Loading protected infrastructure metrics…", style = MaterialTheme.typography.bodySmall)
+        error?.let { Text("Metrics unavailable: $it", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         StorageHealthCard(
             title = "Firebase",
-            status = if (firebaseAuthConnected) "Authentication SDK present" else "Not connected",
+            status = if (firebase?.optBoolean("projectConfigured", false) == true) "Project configured" else "Status unavailable",
             details = listOf(
-                "Firebase Authentication remains the login provider.",
-                firebaseDataSource,
-                "User counts and Auth service diagnostics require a protected Admin SDK metrics endpoint."
+                firebase?.optString("authentication", "Firebase Authentication remains the identity provider.") ?: "Firebase Authentication remains the identity provider.",
+                if (firebase?.optBoolean("userCountsAvailable", false) == true) "Auth user counts available" else "Auth user counts are not exposed by this endpoint."
             )
         )
         StorageHealthCard(
             title = "Cloudflare D1",
-            status = "$d1TableCount tables provisioned",
+            status = if (d1?.optBoolean("connected", false) == true) "${d1.optInt("tableCount")} tables • ${d1.optLong("totalRows")} rows" else "Not connected / unavailable",
             details = listOf(
-                d1MigrationState,
-                "Live row counts, query volume, storage usage and migration errors must come from the protected Worker monitoring API.",
-                "No data is deleted from Firestore by this dashboard."
+                "Firestore archive: ${archive?.optLong("documents") ?: 0L} documents",
+                "Migration state: ${archive?.optString("state", "UNKNOWN") ?: "UNKNOWN"}",
+                archive?.optString("lastError")?.takeIf { it.isNotBlank() && it != "null" }?.let { "Last migration error: $it" } ?: "No migration error reported"
             )
         )
         StorageHealthCard(
             title = "Cloudflare R2",
-            status = "Buckets configured",
-            details = listOf(
-                "Public bucket: $publicBucketLabel",
-                "Private bucket: $privateBucketLabel",
-                "Object counts, bytes stored, upload failures and request activity require protected R2 metrics."
-            )
+            status = "Bucket metrics",
+            details = listOf("Public: ${bucketSummary(publicBucket)}", "Private: ${bucketSummary(privateBucket)}")
         )
         StorageHealthCard(
             title = "Worker & security",
-            status = "Admin-only view",
+            status = "Protected staff endpoint",
             details = listOf(
-                "This screen is inside the existing administrator dashboard.",
-                "The production metrics endpoint must independently verify the Firebase ID token and moderator/admin role.",
-                "Secrets, service-account keys, passwords and private media are never exposed."
+                "Metrics are fetched using the signed-in Firebase ID token and checked against the existing staff records.",
+                "R2 listing scans are capped to avoid unbounded dashboard requests.",
+                "Firebase Authentication remains enabled; no credentials or private media are returned."
             )
         )
-        Text(
-            "Metrics integration status: dashboard layout is in place; live Firebase, D1 and R2 telemetry is not yet wired. Values are deliberately not fabricated.",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.error
-        )
+        metrics?.optString("collectedAt")?.takeIf { it.isNotBlank() }?.let {
+            Text("Last updated: $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
