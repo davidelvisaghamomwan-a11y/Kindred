@@ -136,6 +136,9 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
     if (mediaKeys.some(key => !isD1PostMediaOwnedBy(user.uid, key) || (isReelRoute && !key.startsWith(`users/${user.uid}/reels/`)))) {
       throw new HttpError(403, "MEDIA_NOT_OWNED", "Post media must belong to your own feed or reel storage folder.");
     }
+    for (const key of mediaKeys) {
+      if (!await env.KINDRED_PUBLIC.head(key)) throw new HttpError(400, "MEDIA_NOT_FOUND", "A referenced post media file was not found in your public R2 bucket.");
+    }
     payload.userId = user.uid;
     payload.authorId = user.uid;
     const id = crypto.randomUUID();
