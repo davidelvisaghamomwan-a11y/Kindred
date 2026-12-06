@@ -71,7 +71,8 @@ jobs:
               "geo_profiles", "reports", "moderation_notices", "admin_activity_log",
               "admins", "moderators", "notifications", "fcm_tokens", "verifications",
               "test_communities", "test_community_members", "firestore_document_archive",
-              "firestore_migration_state", "firestore_migration_queue"
+              "firestore_migration_state", "firestore_migration_queue",
+              "wallet_accounts", "gift_transfers", "wallet_transactions", "gift_withdrawals"
           }
           missing = required - tables
           if missing:
