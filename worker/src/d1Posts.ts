@@ -33,6 +33,9 @@ export function isValidD1PostStorageKey(value: unknown): value is string {
     !value.startsWith("/") && !value.includes("..") && !/^https?:\/\//i.test(value) &&
     !/^data:/i.test(value) && !value.includes("\\");
 }
+export function isD1PostMediaOwnedBy(uid: string, key: string): boolean {
+  return key.startsWith(`users/${uid}/feed_posts/`) || key.startsWith(`users/${uid}/reels/`);
+}
 function safePostPayload(input: Record<string, unknown>, author: Record<string, unknown>): Record<string, unknown> {
   if (inlineData(input)) throw new HttpError(413, "INLINE_MEDIA_NOT_ALLOWED", "Upload post media to Cloudflare R2 before creating a post.");
   const caption = typeof input.caption === "string" ? input.caption.trim() : "";
@@ -122,16 +125,12 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
     const author = parseObject(authorRow.payload);
     if (author.suspended === true) throw new HttpError(403, "ACCOUNT_SUSPENDED", "This account cannot publish posts.");
     const payload = safePostPayload(body, author);
-    const allowedMediaPrefixes = [
-      `users/${user.uid}/feed_posts/`,
-      `users/${user.uid}/reels/`,
-    ];
     const mediaKeys = [
       ...(typeof payload.mediaStoragePath === "string" ? [payload.mediaStoragePath] : []),
       ...(Array.isArray(payload.mediaStoragePaths) ? payload.mediaStoragePaths as string[] : []),
       ...(typeof payload.thumbnailStoragePath === "string" ? [payload.thumbnailStoragePath] : []),
     ];
-    if (mediaKeys.some(key => !allowedMediaPrefixes.some(prefix => key.startsWith(prefix)))) {
+    if (mediaKeys.some(key => !isD1PostMediaOwnedBy(user.uid, key))) {
       throw new HttpError(403, "MEDIA_NOT_OWNED", "Post media must belong to your own feed or reel storage folder.");
     }
     payload.userId = user.uid;
