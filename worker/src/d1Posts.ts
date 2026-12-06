@@ -248,7 +248,9 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
     const comments = [];
     for (const row of rows.results) {
       if (await blocked(db, user.uid, row.author_uid)) continue;
-      comments.push({ id: row.id, ...parseObject(row.payload), createdAt: row.created_at });
+      const liked = await db.prepare("SELECT 1 FROM comment_likes WHERE comment_id=? AND user_uid=?").bind(row.id,user.uid).first();
+      const likeCount = await db.prepare("SELECT COUNT(*) AS count FROM comment_likes WHERE comment_id=?").bind(row.id).first<{count:number}>();
+      comments.push({ id: row.id, ...parseObject(row.payload), likedByMe: Boolean(liked), likesCount: Number(likeCount?.count ?? 0), createdAt: row.created_at });
     }
     return json({ ok: true, comments });
   }
@@ -260,8 +262,20 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
     const id = crypto.randomUUID();
     const now = iso(deps.nowMs);
     const profileRow = await db.prepare("SELECT payload FROM public_profiles WHERE uid=?").bind(user.uid).first<{payload:string}>();
-    const author = parseObject(profileRow?.payload);
-    const payload = { postId, userId: user.uid, authorId: user.uid, authorName: String(author.displayName ?? "").slice(0,80), authorPhoto: typeof author.photoStoragePath === "string" ? author.photoStoragePath : null, text, likedByUids: [] };
+    if (!profileRow) throw new HttpError(409, "PROFILE_REQUIRED", "Complete your profile before commenting.");
+    const author = parseObject(profileRow.payload);
+    let reply: Record<string, unknown> = {};
+    if (typeof body?.replyToCommentId === "string" && body.replyToCommentId.trim()) {
+      const parent = await db.prepare("SELECT author_uid,payload FROM comments WHERE id=? AND post_id=?").bind(body.replyToCommentId.trim(),postId).first<{author_uid:string;payload:string}>();
+      if (!parent || await blocked(db,user.uid,parent.author_uid)) throw new HttpError(400, "INVALID_REPLY", "The comment you are replying to is unavailable.");
+      const parentPayload = parseObject(parent.payload);
+      reply = {
+        replyToCommentId: body.replyToCommentId.trim(),
+        replyToAuthorName: String(parentPayload.authorName ?? "").slice(0,80),
+        replyToText: String(parentPayload.text ?? "").slice(0,240),
+      };
+    }
+    const payload = { postId, userId: user.uid, authorId: user.uid, authorName: String(author.displayName ?? "").slice(0,80), authorPhoto: typeof author.photoStoragePath === "string" ? author.photoStoragePath : null, text, likedByUids: [], ...reply };
     await db.batch([
       db.prepare("INSERT INTO comments(id,post_id,author_uid,created_at,payload) VALUES(?,?,?,?,?)").bind(id,postId,user.uid,now,JSON.stringify(payload)),
       db.prepare("UPDATE posts SET updated_at=?,payload=json_set(payload,'$.commentCount',COALESCE(json_extract(payload,'$.commentCount'),0)+1) WHERE id=?").bind(now,postId),
