@@ -502,12 +502,12 @@ test("Automation respects PAUSE/STOP/RESUME, prevents concurrent lock contention
     { adminBackend: backend, fetcher, nowSec: () => 1_760_000_000 }
   );
 
-  await handleScheduled({ scheduledTime: 1_760_000_100_000 }, env, undefined, {
+  await handleScheduled({ cron: "*/15 * * * *", scheduledTime: 1_760_000_100_000 }, env, undefined, {
     adminBackend: backend,
     fetcher,
     nowMs: () => 1_760_000_100_000,
   });
-  await handleScheduled({ scheduledTime: 1_760_000_200_000 }, env, undefined, {
+  await handleScheduled({ cron: "*/15 * * * *", scheduledTime: 1_760_000_200_000 }, env, undefined, {
     adminBackend: backend,
     fetcher,
     nowMs: () => 1_760_000_200_000,
