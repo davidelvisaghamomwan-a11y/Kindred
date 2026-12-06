@@ -195,6 +195,36 @@ class KindredMediaApiClient(
      * Authentication and enforces post ownership, blocks, private-profile access and staff roles.
      * These adapters are intentionally not enabled in the repositories until parity testing passes.
      */
+    suspend fun fetchD1Highlights(
+        authorUid: String? = null,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        val query = if (authorUid.isNullOrBlank()) "" else "?authorUid=${URLEncoder.encode(authorUid, "UTF-8")}"
+        return d1Request("/v1/highlights$query", "GET", null, timeoutMs)
+    }
+
+    suspend fun createD1Highlight(
+        highlight: JSONObject,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> = d1Request("/v1/highlights", "POST", highlight, timeoutMs)
+
+    suspend fun updateD1Highlight(
+        highlightId: String,
+        highlight: JSONObject,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (highlightId.isBlank()) return Result.failure(IllegalArgumentException("Highlight ID is empty."))
+        return d1Request("/v1/highlights/${URLEncoder.encode(highlightId, "UTF-8")}", "PUT", highlight, timeoutMs)
+    }
+
+    suspend fun deleteD1Highlight(
+        highlightId: String,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (highlightId.isBlank()) return Result.failure(IllegalArgumentException("Highlight ID is empty."))
+        return d1Request("/v1/highlights/${URLEncoder.encode(highlightId, "UTF-8")}", "DELETE", null, timeoutMs)
+    }
+
     suspend fun fetchD1Stories(
         authorUid: String? = null,
         timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
