@@ -65,7 +65,8 @@ export async function refreshFeedSnapshots(env: Env, backend: FirebaseAdminBacke
     const feedDocs = await backend.runQuery({
       collectionId: "feedPosts",
       limit: 30,
-      orderBy: [{ field: "createdAt", direction: "DESCENDING" }],
+      orderByField: "createdAt",
+      orderDirection: "DESCENDING",
     }).catch(() => [] as FirestoreDocument[]);
 
     const feedPosts = feedDocs.map((doc) => ({
