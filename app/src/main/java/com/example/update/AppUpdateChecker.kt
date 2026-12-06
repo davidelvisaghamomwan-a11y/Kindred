@@ -264,6 +264,17 @@ object AppUpdateChecker {
         }.getOrNull()
     }
 
+    /** Opens a validated HTTPS help/release page in the user's browser. */
+    fun openExternalUpdateUrl(context: Context, rawUrl: String): Boolean {
+        val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return false
+        if (uri.scheme != "https" || uri.host.isNullOrBlank()) return false
+        return runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
     fun isNetworkConnected(context: Context): Boolean {
         return runCatching {
             val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
