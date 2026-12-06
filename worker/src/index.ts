@@ -1,6 +1,6 @@
 import { handleD1ProfileRequest } from "./d1Social.ts";
 import { handleD1PostRequest } from "./d1Posts.ts";
-import { handleD1StoryRequest } from "./d1Stories.ts";
+import { handleD1StoryRequest, purgeExpiredD1Stories } from "./d1Stories.ts";
 import {
   deletePublicMediaFromCloudinary,
   getCloudinaryConfig,
@@ -831,6 +831,8 @@ export async function handleScheduled(
   _ctx?: ExecutionContextLike,
   deps: WorkerRuntimeDeps = {}
 ): Promise<void> {
+  const nowMs = deps.nowMs?.() ?? Date.now();
+  if (env.DB) await purgeExpiredD1Stories(env, nowMs).catch(() => 0);
   if (!deps.adminBackend && !isServiceAccountConfigured(env)) {
     return;
   }
@@ -844,7 +846,7 @@ export async function handleScheduled(
     forceManual: false,
     maxActions: 6,
     fetcher: deps.fetcher,
-    nowMs: deps.nowMs?.() ?? Date.now(),
+    nowMs,
   });
   await refreshFeedSnapshots(env, backend).catch(() => undefined);
 }
