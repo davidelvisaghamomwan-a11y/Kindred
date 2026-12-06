@@ -857,15 +857,16 @@ export async function handleScheduled(
   _ctx?: ExecutionContextLike,
   deps: WorkerRuntimeDeps = {}
 ): Promise<void> {
-  if (controller.cron === "*/1 * * * *") {
-    if (!env.DB || !isServiceAccountConfigured(env)) return;
+  if (env.DB && isServiceAccountConfigured(env)) {
     const migrationBackend = new HttpFirebaseAdminBackend(env, {
       fetcher: deps.fetcher,
       nowSec: deps.nowSec,
     });
     await runScheduledFirestoreMigrationBatch(env, migrationBackend);
-    return;
   }
+  // The dedicated every-minute trigger advances only the archive. Keep the
+  // existing community activity cadence on the original 15-minute trigger.
+  if (controller.cron !== "*/15 * * * *") return;
   const nowMs = deps.nowMs?.() ?? Date.now();
   if (env.DB) await purgeExpiredD1Stories(env, nowMs).catch(() => 0);
   if (!deps.adminBackend && !isServiceAccountConfigured(env)) {
