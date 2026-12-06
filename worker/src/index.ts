@@ -725,6 +725,93 @@ export async function handleRequest(
       return jsonResponse({ ok: true, message: "Feed snapshots refreshed in KV" });
     }
 
+    if (method === "GET" && path === "/admin/infrastructure/metrics") {
+      const backend = new HttpFirebaseAdminBackend(env, {
+        fetcher: deps.fetcher,
+        nowSec: deps.nowSec,
+      });
+      await verifyAdminRequest(request, env, backend, deps);
+
+      const collectedAt = new Date(deps.nowMs?.() ?? Date.now()).toISOString();
+      let d1: Record<string, unknown> = { connected: Boolean(env.DB) };
+      if (env.DB) {
+        const tableResult = await env.DB.prepare(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        ).all<{ name: string }>();
+        const tableNames = (tableResult.results ?? []).map((row) => row.name);
+        let totalRows = 0;
+        const tables: Array<{ name: string; rows: number }> = [];
+        for (const name of tableNames) {
+          const safeName = name.replace(/"/g, '""');
+          const count = await env.DB.prepare(`SELECT COUNT(*) AS count FROM "${safeName}"`).first<{ count: number }>();
+          const rows = Number(count?.count ?? 0);
+          totalRows += rows;
+          tables.push({ name, rows });
+        }
+        const migrationState = await env.DB.prepare(
+          "SELECT state, last_error, updated_at FROM firestore_migration_state ORDER BY updated_at DESC LIMIT 1"
+        ).first<{ state?: string; last_error?: string | null; updated_at?: number | string }>().catch(() => null);
+        const archived = await env.DB.prepare(
+          "SELECT COUNT(*) AS count FROM firestore_document_archive"
+        ).first<{ count: number }>().catch(() => null);
+        d1 = {
+          connected: true,
+          tableCount: tableNames.length,
+          totalRows,
+          tables,
+          firestoreArchive: {
+            documents: Number(archived?.count ?? 0),
+            state: migrationState?.state ?? "NOT_STARTED",
+            lastError: migrationState?.last_error ?? null,
+            updatedAt: migrationState?.updated_at ?? null
+          }
+        };
+      }
+
+      const summarizeBucket = async (bucket: Env["KINDRED_PUBLIC"] | undefined) => {
+        if (!bucket) return { connected: false, objectCount: null, bytes: null, capped: false };
+        if (!bucket.list) return { connected: true, objectCount: null, bytes: null, capped: false };
+        let cursor: string | undefined;
+        let objectCount = 0;
+        let bytes = 0;
+        let capped = false;
+        do {
+          const page = await bucket.list({ limit: 1000, cursor });
+          objectCount += page.objects.length;
+          bytes += page.objects.reduce((sum, object) => sum + Number(object.size || 0), 0);
+          if (!page.truncated) break;
+          cursor = page.cursor;
+          if (!cursor || objectCount >= 10000) {
+            capped = Boolean(page.truncated);
+            break;
+          }
+        } while (true);
+        return { connected: true, objectCount, bytes, capped };
+      };
+
+      const [publicBucket, privateBucket] = await Promise.all([
+        summarizeBucket(env.KINDRED_PUBLIC),
+        summarizeBucket(env.KINDRED_PRIVATE)
+      ]);
+      return jsonResponse({
+        ok: true,
+        collectedAt,
+        firebase: {
+          projectConfigured: Boolean(env.FIREBASE_PROJECT_ID),
+          authentication: "Firebase Authentication remains the identity provider",
+          userCountsAvailable: false
+        },
+        d1,
+        r2: { public: publicBucket, private: privateBucket },
+        worker: {
+          service: "kindred-media-api",
+          d1Bound: Boolean(env.DB),
+          publicBucketBound: Boolean(env.KINDRED_PUBLIC),
+          privateBucketBound: Boolean(env.KINDRED_PRIVATE)
+        }
+      });
+    }
+
     if (path.startsWith("/admin/firestore-migration/")) {
       const backend = new HttpFirebaseAdminBackend(env, {
         fetcher: deps.fetcher,
