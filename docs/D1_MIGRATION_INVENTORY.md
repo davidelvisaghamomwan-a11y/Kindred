@@ -187,7 +187,7 @@ Only the profile endpoints are implemented so far. Posts, reels, comments, likes
 
 ### Verification status
 
-The first Worker CI run exposed two pre-existing Firestore query-shape type errors in `feedWorker.ts` and one new clock-argument type mismatch in the D1 profile handler. The branch was updated to use the existing `orderByField` / `orderDirection` query contract and pass the clock as a number. A subsequent Worker CI run is pending verification; do not treat type-checks or unit tests as passed until GitHub reports success.
+The first Worker CI run exposed two Firestore query-shape type errors in `feedWorker.ts` and one clock-argument type mismatch in the D1 profile handler. These were corrected. GitHub Actions subsequently reported **TypeScript type-check success and Worker unit-test success** for commit `74a5e2fe71099925ac97f6b9aed3ec8fec28ada4`. A SQLite schema-validation step has now been added to CI and is awaiting its first run.
 
 ### Safe cutover sequence
 
