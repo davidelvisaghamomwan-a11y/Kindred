@@ -239,6 +239,17 @@ test("GET /health returns capability flags", async () => {
   assert.equal(body.d1DatabaseBound, false);
 });
 
+test("GET /admin/infrastructure/metrics requires authentication before exposing infrastructure data", async () => {
+  const { env } = createBaseEnv();
+  const res = await handleRequest(
+    new Request("https://kindred-media-api.example.workers.dev/admin/infrastructure/metrics"),
+    env
+  );
+  assert.equal(res.status, 401);
+  const body = (await res.json()) as Record<string, unknown>;
+  assert.equal(body.ok, false);
+});
+
 test("Firebase ID token verification supports JWKS fetch and rejects expired/invalid/wrong-aud tokens", async () => {
   clearJwksCacheForTests();
   const keys = await generateTestRsaKeys();
