@@ -174,6 +174,7 @@ class ReelsScreenUiTest {
 
         // Toggle Mute / Unmute
         composeTestRule.onNodeWithTag("reel_mute_btn_reel_a").performClick()
+        composeTestRule.mainClock.advanceTimeBy(200L)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("reels_mute_status_pill").assertIsDisplayed()
 
