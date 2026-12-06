@@ -67,6 +67,8 @@ internal fun parseD1FeedPostsPayload(
                     commentCount = obj.optLong("commentCount", 0L),
                     commentsCount = obj.optLong("commentCount", 0L),
                     location = obj.optString("location"),
+                    isTestAccount = obj.optBoolean("isTestAccount", false),
+                    testCommunityId = obj.optString("testCommunityId"),
                     createdAt = createdAt
                 )
             )
