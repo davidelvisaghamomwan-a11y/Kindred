@@ -98,6 +98,9 @@ export interface Env {
   GOOGLE_SERVICE_ACCOUNT_JSON?: string;
   GOOGLE_SERVICE_ACCOUNT_EMAIL?: string;
   GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY?: string;
+  GOOGLE_PLAY_PACKAGE_NAME?: string;
+  GOOGLE_PLAY_ALLOWED_BASE_PLANS_JSON?: string;
+  GOOGLE_PLAY_ALLOW_TEST_PURCHASES?: string;
 }
 
 export interface ScheduledControllerLike {
