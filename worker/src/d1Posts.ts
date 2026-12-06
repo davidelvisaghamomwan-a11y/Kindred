@@ -171,11 +171,13 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
     return json({ ok: true, posts, nextCursor: rows.results.length > limit && rows.results[limit - 1] ? `${rows.results[limit - 1].created_at}|${rows.results[limit - 1].id}` : null });
   }
 
-  const match = path.match(/^\/v1\/posts\/([^/]+)(?:\/(like|comments))?$/);
+  const match = path.match(/^\/v1\/posts\/([^/]+)(?:\/(like|save|comments)(?:\/([^/]+)(?:\/(like))?)?)?$/);
   if (!match) throw new HttpError(404, "NOT_FOUND", "Post route not found.");
   const postId = decodeURIComponent(match[1]);
   if (!postId || postId.length > 128) throw new HttpError(400, "INVALID_POST_ID", "Invalid post identifier.");
   const action = match[2] ?? "";
+  const commentId = match[3] ? decodeURIComponent(match[3]) : "";
+  const nestedAction = match[4] ?? "";
   const post = await db.prepare("SELECT id,author_uid,test_community_id,created_at,payload FROM posts WHERE id=?").bind(postId)
     .first<{id:string;author_uid:string;test_community_id:string|null;created_at:string;payload:string}>();
   if (!post) throw new HttpError(404, "NOT_FOUND", "Post not found.");
@@ -194,6 +196,14 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
     return json({ ok: true, deleted: true });
   }
 
+  if (action === "save" && method === "PUT") {
+    const body = await request.json().catch(() => null) as { saved?: unknown } | null;
+    if (!body || typeof body.saved !== "boolean") throw new HttpError(400, "INVALID_BODY", "A boolean saved value is required.");
+    if (body.saved) await db.prepare("INSERT OR IGNORE INTO post_saves(post_id,user_uid,created_at) VALUES(?,?,?)").bind(postId,user.uid,iso(deps.nowMs)).run();
+    else await db.prepare("DELETE FROM post_saves WHERE post_id=? AND user_uid=?").bind(postId,user.uid).run();
+    return json({ ok: true, saved: body.saved });
+  }
+
   if (action === "like" && method === "PUT") {
     const body = await request.json().catch(() => null) as { liked?: unknown } | null;
     if (!body || typeof body.liked !== "boolean") throw new HttpError(400, "INVALID_BODY", "A boolean liked value is required.");
@@ -201,6 +211,29 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
     else await db.prepare("DELETE FROM post_likes WHERE post_id=? AND user_uid=?").bind(postId,user.uid).run();
     const count = await db.prepare("SELECT COUNT(*) AS count FROM post_likes WHERE post_id=?").bind(postId).first<{count:number}>();
     return json({ ok: true, liked: body.liked, likesCount: Number(count?.count ?? 0) });
+  }
+
+  if (action === "comments" && commentId && nestedAction === "like" && method === "PUT") {
+    const body = await request.json().catch(() => null) as { liked?: unknown } | null;
+    if (!body || typeof body.liked !== "boolean") throw new HttpError(400, "INVALID_BODY", "A boolean liked value is required.");
+    const comment = await db.prepare("SELECT author_uid FROM comments WHERE id=? AND post_id=?").bind(commentId,postId).first<{author_uid:string}>();
+    if (!comment) throw new HttpError(404, "COMMENT_NOT_FOUND", "Comment not found.");
+    if (await blocked(db,user.uid,comment.author_uid)) throw new HttpError(404, "COMMENT_NOT_FOUND", "Comment not found.");
+    if (body.liked) await db.prepare("INSERT OR IGNORE INTO comment_likes(comment_id,user_uid,created_at) VALUES(?,?,?)").bind(commentId,user.uid,iso(deps.nowMs)).run();
+    else await db.prepare("DELETE FROM comment_likes WHERE comment_id=? AND user_uid=?").bind(commentId,user.uid).run();
+    return json({ ok: true, liked: body.liked });
+  }
+
+  if (action === "comments" && commentId && !nestedAction && method === "DELETE") {
+    const comment = await db.prepare("SELECT author_uid FROM comments WHERE id=? AND post_id=?").bind(commentId,postId).first<{author_uid:string}>();
+    if (!comment) throw new HttpError(404, "COMMENT_NOT_FOUND", "Comment not found.");
+    if (comment.author_uid !== user.uid && !isStaff) throw new HttpError(403, "FORBIDDEN", "Only the comment owner or authorised staff can remove this comment.");
+    const now = iso(deps.nowMs);
+    await db.batch([
+      db.prepare("DELETE FROM comments WHERE id=? AND post_id=?").bind(commentId,postId),
+      db.prepare("UPDATE posts SET updated_at=?,payload=json_set(payload,'$.commentCount',MAX(0,COALESCE(json_extract(payload,'$.commentCount'),0)-1)) WHERE id=?").bind(now,postId),
+    ]);
+    return json({ ok: true, deleted: true });
   }
 
   if (action === "comments" && method === "GET") {
