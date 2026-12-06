@@ -104,6 +104,7 @@ import com.example.R
 import com.example.model.PublicProfile
 import com.example.ui.theme.GrandHotelFamily
 import com.example.ui.theme.PlusJakartaSansFamily
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Download
 import com.example.util.MediaDownloadHelper
 import com.example.util.MediaImageHelper
@@ -1039,7 +1040,8 @@ fun StoryPhotoEditor(
                     // Button 1: Post to Your Story
                     Surface(
                         shape = RoundedCornerShape(26.dp),
-                        color = Color.White,
+                        color = Color(0xFF1E1E26),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
@@ -1068,7 +1070,7 @@ fun StoryPhotoEditor(
                             }
                             Text(
                                 text = stringResource(R.string.story_publish_your_story),
-                                color = Color.Black,
+                                color = Color.White,
                                 fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.labelLarge
                             )
@@ -1121,6 +1123,25 @@ fun StoryPhotoEditor(
                                 style = MaterialTheme.typography.labelLarge
                             )
                         }
+                    }
+
+                    // Round white arrow on the right, as in the reference video
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                            .clickable(enabled = !isExporting && !isPublishingExternally) {
+                                triggerPublish(StoryPublishAudience.YOUR_STORY)
+                            }
+                            .testTag("story_next_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = Color.Black
+                        )
                     }
                 }
             }
