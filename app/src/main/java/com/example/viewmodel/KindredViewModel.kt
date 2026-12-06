@@ -11,6 +11,7 @@ import com.example.data.FeedAndDiscoveryConfig
 import com.example.data.FeedAndDiscoveryDataSource
 import com.example.data.FirestoreFeedAndDiscoveryDataSource
 import com.example.data.KindredRepository
+import com.example.data.KindredMediaApiClient
 import com.example.data.ProfileBootstrapGuard
 import com.example.data.SocialAndMediaRepository
 import com.example.data.TestCommunityRepository
@@ -29,6 +30,9 @@ import com.example.model.FeedComment
 import com.example.model.FeedPost
 import com.example.model.FollowRecord
 import com.example.model.GenuineAnalyticsSummary
+import com.example.model.GiftWalletUiState
+import com.example.model.GiftWalletTransaction
+import com.example.model.GiftWithdrawalRecord
 import com.example.model.KindredConstants
 import com.example.model.MatchRecord
 import com.example.model.MatchThreadItem
@@ -104,6 +108,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import java.io.File
 import java.util.UUID
+import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -1721,6 +1726,119 @@ class KindredViewModel(
                 _actionStatusMessage.value = message
             }
             _testCommunityBusy.value = false
+        }
+    }
+
+    private val giftWalletApi = KindredMediaApiClient()
+    private val _giftWalletState = MutableStateFlow(GiftWalletUiState())
+    val giftWalletState: StateFlow<GiftWalletUiState> = _giftWalletState.asStateFlow()
+
+    fun refreshGiftWallet() {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            _giftWalletState.update { it.copy(isLoading = true, error = null) }
+            giftWalletApi.fetchD1GiftWallet().fold(
+                onSuccess = { response ->
+                    val wallet = response.optJSONObject("wallet") ?: JSONObject()
+                    val transactions = buildList {
+                        val array = response.optJSONArray("transactions")
+                        if (array != null) for (index in 0 until array.length()) {
+                            val item = array.optJSONObject(index) ?: continue
+                            add(
+                                GiftWalletTransaction(
+                                    id = item.optString("id"),
+                                    entryType = item.optString("entry_type"),
+                                    coinDelta = item.optLong("coin_delta"),
+                                    giftDelta = item.optLong("gift_delta"),
+                                    counterpartyUid = item.optString("counterparty_uid"),
+                                    message = item.optString("message"),
+                                    createdAt = item.optString("created_at")
+                                )
+                            )
+                        }
+                    }
+                    val withdrawals = buildList {
+                        val array = response.optJSONArray("withdrawals")
+                        if (array != null) for (index in 0 until array.length()) {
+                            val item = array.optJSONObject(index) ?: continue
+                            add(
+                                GiftWithdrawalRecord(
+                                    id = item.optString("id"),
+                                    amountCoins = item.optLong("amount_coins"),
+                                    status = item.optString("status"),
+                                    createdAt = item.optString("created_at")
+                                )
+                            )
+                        }
+                    }
+                    _giftWalletState.value = GiftWalletUiState(
+                        coinBalance = wallet.optLong("coinBalance"),
+                        giftBalance = wallet.optLong("giftBalance"),
+                        pendingWithdrawalBalance = wallet.optLong("pendingWithdrawalBalance"),
+                        transactions = transactions,
+                        withdrawals = withdrawals,
+                        coinPurchasesEnabled = response.optBoolean("coinPurchasesEnabled", false),
+                        withdrawalsEnabled = response.optBoolean("withdrawalsEnabled", false)
+                    )
+                },
+                onFailure = { error ->
+                    _giftWalletState.update {
+                        it.copy(isLoading = false, error = error.localizedMessage ?: "Could not load your gift wallet.")
+                    }
+                }
+            )
+        }
+    }
+
+    fun sendGiftCoins(
+        recipientUid: String,
+        amountCoins: Long,
+        message: String,
+        onComplete: (Boolean, String?) -> Unit
+    ) {
+        if (recipientUid.isBlank() || recipientUid == currentUserId) {
+            onComplete(false, "Choose another member to receive your gift.")
+            return
+        }
+        viewModelScope.launch {
+            _giftWalletState.update { it.copy(isSending = true, error = null) }
+            giftWalletApi.sendD1GiftCoins(
+                recipientUid = recipientUid,
+                amountCoins = amountCoins,
+                message = message,
+                requestId = UUID.randomUUID().toString().replace("-", "")
+            ).fold(
+                onSuccess = {
+                    _actionStatusMessage.value = "Gift sent successfully"
+                    refreshGiftWallet()
+                    onComplete(true, null)
+                },
+                onFailure = { error ->
+                    val messageText = error.localizedMessage ?: "Could not send this gift."
+                    _giftWalletState.update { it.copy(isSending = false, error = messageText) }
+                    onComplete(false, messageText)
+                }
+            )
+        }
+    }
+
+    fun requestGiftWithdrawal(amountCoins: Long, onComplete: (Boolean, String?) -> Unit) {
+        viewModelScope.launch {
+            giftWalletApi.requestD1GiftWithdrawal(
+                amountCoins = amountCoins,
+                requestId = UUID.randomUUID().toString().replace("-", "")
+            ).fold(
+                onSuccess = {
+                    _actionStatusMessage.value = "Withdrawal request submitted for review"
+                    refreshGiftWallet()
+                    onComplete(true, null)
+                },
+                onFailure = { error ->
+                    val messageText = error.localizedMessage ?: "Could not submit withdrawal request."
+                    _giftWalletState.update { it.copy(error = messageText) }
+                    onComplete(false, messageText)
+                }
+            )
         }
     }
 
