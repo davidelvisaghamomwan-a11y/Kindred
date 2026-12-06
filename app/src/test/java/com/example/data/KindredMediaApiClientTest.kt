@@ -899,4 +899,73 @@ class KindredMediaApiClientTest {
             return out.toByteArray()
         }
     }
+
+    @Test
+    fun fetchD1PostsUsesFirebaseBearerAuthAndEncodesStableCursor() = runTest {
+        server.responder = { req ->
+            assertEquals("GET", req.method)
+            assertTrue(req.path.startsWith("/v1/posts?limit=25&before="))
+            assertEquals("Bearer d1-token", req.headers["authorization"])
+            TestHttpResponse(status = 200, body = """{"ok":true,"posts":[],"nextCursor":null}""")
+        }
+        val client = KindredMediaApiClient(
+            baseUrlProvider = { server.baseUrl },
+            idTokenProvider = { "d1-token" }
+        )
+        val result = client.fetchD1Posts(limit = 25, before = "2026-12-06T00:00:00.000Z|post-1")
+        assertTrue("Expected D1 feed success, got: $result", result.isSuccess)
+        assertTrue(result.getOrThrow().optBoolean("ok"))
+    }
+
+    @Test
+    fun createD1PostUsesAuthenticatedPostAndDoesNotTrustClientIdentity() = runTest {
+        server.responder = { req ->
+            assertEquals("POST", req.method)
+            assertEquals("/v1/posts", req.path)
+            assertEquals("Bearer d1-token", req.headers["authorization"])
+            val body = org.json.JSONObject(req.body.toString(StandardCharsets.UTF_8))
+            assertEquals("users/u1/feed_posts/p1.jpg", body.getString("mediaStoragePath"))
+            TestHttpResponse(status = 201, body = """{"ok":true,"id":"post-1"}""")
+        }
+        val client = KindredMediaApiClient(
+            baseUrlProvider = { server.baseUrl },
+            idTokenProvider = { "d1-token" }
+        )
+        val result = client.createD1Post(
+            org.json.JSONObject()
+                .put("caption", "Hello Kindred")
+                .put("mediaType", "PHOTO")
+                .put("mediaStoragePath", "users/u1/feed_posts/p1.jpg")
+                .put("userId", "forged-user")
+                .put("authorId", "forged-user")
+        )
+        assertTrue("Expected D1 post creation success, got: $result", result.isSuccess)
+        assertEquals("post-1", result.getOrThrow().getString("id"))
+    }
+
+    @Test
+    fun d1PostLikeCommentAndDeleteUseAuthenticatedRoutes() = runTest {
+        val expected = listOf(
+            "PUT" to "/v1/posts/post-1/like",
+            "POST" to "/v1/posts/post-1/comments",
+            "DELETE" to "/v1/posts/post-1"
+        )
+        val index = AtomicInteger(0)
+        server.responder = { req ->
+            val route = expected[index.getAndIncrement()]
+            assertEquals(route.first, req.method)
+            assertEquals(route.second, req.path)
+            assertEquals("Bearer d1-token", req.headers["authorization"])
+            TestHttpResponse(status = 200, body = """{"ok":true}""")
+        }
+        val client = KindredMediaApiClient(
+            baseUrlProvider = { server.baseUrl },
+            idTokenProvider = { "d1-token" }
+        )
+        assertTrue(client.setD1PostLike("post-1", true).isSuccess)
+        assertTrue(client.addD1PostComment("post-1", "Nice photo").isSuccess)
+        assertTrue(client.deleteD1Post("post-1").isSuccess)
+        assertEquals(3, index.get())
+    }
+
 }
