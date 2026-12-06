@@ -147,11 +147,19 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
   if (path === "/v1/posts" && method === "GET") {
     const rawLimit = Number(url.searchParams.get("limit") ?? 20);
     const limit = Math.max(1, Math.min(50, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 20));
-    const cursor = url.searchParams.get("before");
-    if (cursor && cursor.length > 64) throw new HttpError(400, "INVALID_CURSOR", "Invalid feed cursor.");
+    const rawCursor = url.searchParams.get("before");
+    if (rawCursor && rawCursor.length > 256) throw new HttpError(400, "INVALID_CURSOR", "Invalid feed cursor.");
+    let cursorAt: string | null = null;
+    let cursorId: string | null = null;
+    if (rawCursor) {
+      const separator = rawCursor.lastIndexOf("|");
+      if (separator <= 0 || separator === rawCursor.length - 1) throw new HttpError(400, "INVALID_CURSOR", "Invalid feed cursor.");
+      cursorAt = rawCursor.slice(0, separator);
+      cursorId = rawCursor.slice(separator + 1);
+    }
     const rows = await db.prepare(
-      "SELECT id,author_uid,test_community_id,created_at,payload FROM posts WHERE (? IS NULL OR created_at < ?) ORDER BY created_at DESC,id DESC LIMIT ?"
-    ).bind(cursor, cursor, limit + 1).all<{id:string;author_uid:string;test_community_id:string|null;created_at:string;payload:string}>();
+      "SELECT id,author_uid,test_community_id,created_at,payload FROM posts WHERE (? IS NULL OR created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC,id DESC LIMIT ?"
+    ).bind(cursorAt, cursorAt, cursorAt, cursorId, limit + 1).all<{id:string;author_uid:string;test_community_id:string|null;created_at:string;payload:string}>();
     const posts = [];
     for (const row of rows.results.slice(0, limit)) {
       if (!await canReadPost(db, user.uid, row, isStaff)) continue;
@@ -160,7 +168,7 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
       const count = await db.prepare("SELECT COUNT(*) AS count FROM post_likes WHERE post_id=?").bind(row.id).first<{count:number}>();
       posts.push({ id: row.id, ...parseObject(row.payload), likedByMe: Boolean(liked), savedByMe: Boolean(saved), likesCount: Number(count?.count ?? 0), createdAt: row.created_at });
     }
-    return json({ ok: true, posts, nextCursor: rows.results.length > limit ? rows.results[limit - 1]?.created_at ?? null : null });
+    return json({ ok: true, posts, nextCursor: rows.results.length > limit && rows.results[limit - 1] ? `${rows.results[limit - 1].created_at}|${rows.results[limit - 1].id}` : null });
   }
 
   const match = path.match(/^\/v1\/posts\/([^/]+)(?:\/(like|comments))?$/);
