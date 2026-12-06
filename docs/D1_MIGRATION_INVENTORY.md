@@ -241,3 +241,11 @@ The first Worker CI run exposed two Firestore query-shape type errors in `feedWo
 - The Worker's 15-minute scheduled handler now purges expired D1 story rows and their owner-scoped R2 media in bounded batches, even when Firebase Admin service-account configuration is absent. Failed R2 cleanup leaves the expired row for a later retry.
 - Worker CI for the story cleanup stage passed type-checking, schema validation, and 47 executed tests (52 total, 5 skipped, 0 failed).
 - The APK workflow now cancels superseded builds per branch to avoid a backlog and publishes releases only from `main`. Earlier migration-branch runs had already created build tags before the release guard was added; the guard prevents future migration runs from publishing.
+
+## D1 story highlights stage (staged; Android repository not switched)
+
+- Added authenticated highlight create/list/read/update/delete endpoints backed by `story_highlights`.
+- Highlight owners can manage their own highlights; the existing admin-only override is preserved separately from moderator permissions. Reads apply block, private/non-discoverable profile, and test-community checks.
+- Story item snapshots are allow-listed and must reference media owned by the highlight owner in their R2 stories folder. Referenced media must exist in R2; inline base64 content is rejected.
+- Expired-story cleanup and manual story deletion now retain media keys still referenced by persistent highlights. This prevents a 24-hour story expiry from breaking a saved highlight.
+- Android `KindredMediaApiClient` has authenticated highlight adapters and tests. The production highlight repository remains on Firestore pending full parity and import validation.
