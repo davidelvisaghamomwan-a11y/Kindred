@@ -13,6 +13,11 @@ on:
 permissions:
   contents: read
 
+# Keep only the newest Worker validation for each branch.
+concurrency:
+  group: kindred-worker-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   worker-checks:
     name: Worker type-check and unit tests
