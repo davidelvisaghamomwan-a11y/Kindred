@@ -245,7 +245,7 @@ The first Worker CI run exposed two Firestore query-shape type errors in `feedWo
 ## D1 story highlights stage (staged; Android repository not switched)
 
 - Added authenticated highlight create/list/read/update/delete endpoints backed by `story_highlights`.
-- Highlight owners can manage their own highlights; the existing admin-only override is preserved separately from moderator permissions. Reads apply block, private/non-discoverable profile, and test-community checks.
+- Highlight owners can manage their own highlights; the existing Firestore `isAdmin()` override is preserved, including both administrator and moderator records. Reads apply block, private/non-discoverable profile, and test-community checks.
 - Story item snapshots are allow-listed and must reference media owned by the highlight owner in their R2 stories folder. Referenced media must exist in R2; inline base64 content is rejected.
 - Expired-story cleanup and manual story deletion now retain media keys still referenced by persistent highlights. This prevents a 24-hour story expiry from breaking a saved highlight.
 - Android `KindredMediaApiClient` has authenticated highlight adapters and tests. The production highlight repository remains on Firestore pending full parity and import validation.
