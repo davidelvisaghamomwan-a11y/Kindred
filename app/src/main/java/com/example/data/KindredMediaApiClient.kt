@@ -198,6 +198,7 @@ class KindredMediaApiClient(
     suspend fun fetchD1Posts(
         limit: Int = 20,
         before: String? = null,
+        authorUid: String? = null,
         timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
     ): Result<JSONObject> {
         val query = buildString {
@@ -207,6 +208,10 @@ class KindredMediaApiClient(
                 append("&before=")
                 append(URLEncoder.encode(before, "UTF-8"))
             }
+            if (!authorUid.isNullOrBlank()) {
+                append("&authorUid=")
+                append(URLEncoder.encode(authorUid, "UTF-8"))
+            }
         }
         return d1Request("/v1/posts$query", "GET", null, timeoutMs)
     }
@@ -214,6 +219,7 @@ class KindredMediaApiClient(
     suspend fun fetchD1Reels(
         limit: Int = 20,
         before: String? = null,
+        authorUid: String? = null,
         timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
     ): Result<JSONObject> {
         val query = buildString {
@@ -222,6 +228,10 @@ class KindredMediaApiClient(
             if (!before.isNullOrBlank()) {
                 append("&before=")
                 append(URLEncoder.encode(before, "UTF-8"))
+            }
+            if (!authorUid.isNullOrBlank()) {
+                append("&authorUid=")
+                append(URLEncoder.encode(authorUid, "UTF-8"))
             }
         }
         return d1Request("/v1/reels$query", "GET", null, timeoutMs)
@@ -231,6 +241,22 @@ class KindredMediaApiClient(
         reel: JSONObject,
         timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
     ): Result<JSONObject> = d1Request("/v1/reels", "POST", reel, timeoutMs)
+
+    suspend fun fetchD1Post(
+        postId: String,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (postId.isBlank()) return Result.failure(IllegalArgumentException("Post ID is empty."))
+        return d1Request("/v1/posts/${URLEncoder.encode(postId, "UTF-8")}", "GET", null, timeoutMs)
+    }
+
+    suspend fun fetchD1Reel(
+        reelId: String,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (reelId.isBlank()) return Result.failure(IllegalArgumentException("Reel ID is empty."))
+        return d1Request("/v1/reels/${URLEncoder.encode(reelId, "UTF-8")}", "GET", null, timeoutMs)
+    }
 
     suspend fun createD1Post(
         post: JSONObject,
