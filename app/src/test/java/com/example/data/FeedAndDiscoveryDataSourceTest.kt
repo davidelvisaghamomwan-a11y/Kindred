@@ -27,6 +27,8 @@ class FeedAndDiscoveryDataSourceTest {
                 "savedByMe": true,
                 "likesCount": 4,
                 "commentCount": 2,
+                "isTestAccount": true,
+                "testCommunityId": "community-1",
                 "createdAt": "2026-12-06T07:00:00.000Z"
               }]
             }
@@ -56,6 +58,8 @@ class FeedAndDiscoveryDataSourceTest {
         assertEquals(listOf("viewer-1"), post.savedByUids)
         assertEquals(4L, post.likesCount)
         assertEquals(2L, post.commentCount)
+        assertTrue(post.isTestAccount)
+        assertEquals("community-1", post.testCommunityId)
         assertTrue(post.createdAt != null)
     }
 
