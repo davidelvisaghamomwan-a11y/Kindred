@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { d1PostVisibilityAllowed, isD1PostMediaOwnedBy, isValidD1PostStorageKey, parseD1PostCursor } from "../src/d1Posts.ts";
+import { d1PostVisibilityAllowed, isD1PostMediaOwnedBy, isValidD1PostStorageKey, parseD1PostCursor, sanitizeD1AuthorFields } from "../src/d1Posts.ts";
+import type { D1Database } from "@cloudflare/workers-types";
 
 test("public post visibility permits signed-in viewers", () => {
   assert.equal(d1PostVisibilityAllowed("EVERYONE", false), true);
@@ -49,4 +50,37 @@ test("D1 feed cursors preserve timestamp and ID for stable pagination", () => {
 test("D1 feed cursors reject malformed or oversized values", () => {
   assert.throws(() => parseD1PostCursor("missing-id"));
   assert.throws(() => parseD1PostCursor("x".repeat(257)));
+});
+
+test("D1 post author photos and info respect their independent profile visibility settings", async () => {
+  const db = {
+    prepare(sql: string) {
+      return {
+        bind() {
+          return {
+            first: async () => sql.includes("photos_visibility")
+              ? { photos_visibility: "FOLLOWERS_ONLY", info_visibility: "FRIENDS_ONLY" }
+              : null,
+          };
+        },
+      };
+    },
+  } as unknown as D1Database;
+  const result = await sanitizeD1AuthorFields(
+    db,
+    "viewer",
+    "author",
+    { authorPhoto: "users/author/profile_pictures/avatar.jpg", authorCountry: "Italy", authorCity: "Rome" },
+    false
+  );
+  assert.equal(result.authorPhoto, null);
+  assert.equal(result.authorCountry, null);
+  assert.equal(result.authorCity, null);
+});
+
+test("D1 moderator/admin profile reads retain all author fields", async () => {
+  const db = {} as D1Database;
+  const original = { authorPhoto: "users/author/profile_pictures/avatar.jpg", authorCountry: "Italy" };
+  const result = await sanitizeD1AuthorFields(db, "moderator", "author", original, true);
+  assert.deepEqual(result, original);
 });
