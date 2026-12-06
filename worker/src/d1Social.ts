@@ -9,7 +9,8 @@ async function auth(request: Request, env: Env, deps: AuthDeps): Promise<Verifie
  if (!env.FIREBASE_PROJECT_ID?.trim()) throw new HttpError(500,"SERVER_MISCONFIGURED","Firebase project is not configured.");
  return verifyFirebaseIdToken(extractBearerToken(request),{projectId:env.FIREBASE_PROJECT_ID,nowSec:deps.nowSec?.(),fetcher:deps.fetcher,overrideKeyByKid:deps.overrideKeyByKid});
 }
-export function profileVisibilityAllowed(level: unknown, follower: boolean, friend: boolean, match: boolean): boolean {
+export function profileVisibilityAllowed(level: unknown, follower: boolean, friend: boolean, match: boolean, isStaff = false): boolean {
+ if (isStaff) return true;
  const v=typeof level==="string"?level.toUpperCase():"EVERYONE";
  if(v==="EVERYONE") return true;
  if(v==="FOLLOWERS_ONLY") return follower;
@@ -82,18 +83,20 @@ export async function handleD1ProfileRequest(request: Request, env: Env, deps: A
  if(blocked) throw new HttpError(404,"NOT_FOUND","Profile not found.");
  const row=await env.DB.prepare("SELECT payload,discoverable,suspended,photos_visibility,videos_visibility,info_visibility FROM public_profiles WHERE uid=?").bind(target).first<Record<string,unknown>>();
  if(!row||row.suspended===1) throw new HttpError(404,"NOT_FOUND","Profile not found.");
+ const staffRecord=await env.DB.prepare("SELECT 1 AS staff FROM admins WHERE uid=? UNION ALL SELECT 1 AS staff FROM moderators WHERE uid=? LIMIT 1").bind(user.uid,user.uid).first();
+ const isStaff=Boolean(staffRecord);
  const follower=await env.DB.prepare("SELECT 1 FROM follows WHERE follower_uid=? AND following_uid=?").bind(user.uid,target).first();
  const friend=await env.DB.prepare("SELECT 1 FROM friendships WHERE (user_a=? AND user_b=?) OR (user_a=? AND user_b=?)").bind(user.uid,target,target,user.uid).first();
  const match=await env.DB.prepare("SELECT 1 FROM match_participants a JOIN match_participants b ON a.match_id=b.match_id JOIN matches m ON m.id=a.match_id WHERE a.user_uid=? AND b.user_uid=? AND m.conversation_type='MATCH' LIMIT 1").bind(user.uid,target).first();
  const owner=user.uid===target, isFollower=Boolean(follower)||owner, isFriend=Boolean(friend)||owner, isMatch=Boolean(match)||owner;
  const privateAccount = row.photos_visibility !== "EVERYONE" && row.videos_visibility !== "EVERYONE" && row.info_visibility !== "EVERYONE";
- if(!owner && privateAccount && !isFollower) throw new HttpError(404,"NOT_FOUND","Profile not found.");
- if(!owner && row.discoverable===0 && !isFollower) throw new HttpError(404,"NOT_FOUND","Profile not found.");
+ if(!owner && !isStaff && privateAccount && !isFollower) throw new HttpError(404,"NOT_FOUND","Profile not found.");
+ if(!owner && !isStaff && row.discoverable===0 && !isFollower) throw new HttpError(404,"NOT_FOUND","Profile not found.");
  let profile:Record<string,unknown>; try { profile=JSON.parse(String(row.payload??"{}")); } catch { throw new HttpError(500,"PROFILE_DATA_INVALID","Stored profile data is invalid."); }
  if(!owner) {
-  if(!profileVisibilityAllowed(row.info_visibility,isFollower,isFriend,isMatch)) for(const k of ["bio","age","dateOfBirth","gender","cityLabel","country","interests","pronouns","pageInfo","category"]) delete profile[k];
-  if(!profileVisibilityAllowed(row.photos_visibility,isFollower,isFriend,isMatch)) for(const k of ["photoDataUrl","photoStoragePath","profilePhotos","photoStoragePaths"]) delete profile[k];
-  if(!profileVisibilityAllowed(row.videos_visibility,isFollower,isFriend,isMatch)) profile.videos=[];
+  if(!profileVisibilityAllowed(row.info_visibility,isFollower,isFriend,isMatch,isStaff)) for(const k of ["bio","age","dateOfBirth","gender","cityLabel","country","interests","pronouns","pageInfo","category"]) delete profile[k];
+  if(!profileVisibilityAllowed(row.photos_visibility,isFollower,isFriend,isMatch,isStaff)) for(const k of ["photoDataUrl","photoStoragePath","profilePhotos","photoStoragePaths"]) delete profile[k];
+  if(!profileVisibilityAllowed(row.videos_visibility,isFollower,isFriend,isMatch,isStaff)) profile.videos=[];
   for(const k of ["exactLatitude","exactLongitude","email","privateUser","password","authToken"]) delete profile[k];
  }
  return reply({ok:true,uid:target,profile,access:{isOwner:owner,isFollower,isFriend}});
