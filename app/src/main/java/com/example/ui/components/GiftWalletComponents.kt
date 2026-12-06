@@ -18,7 +18,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberSaveable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -58,7 +58,7 @@ fun GiftSendDialog(
     onDismiss: () -> Unit,
     onSend: (Long, String) -> Unit
 ) {
-    var amountText by rememberSaveable { mutableStateOf("10") }
+    var amountText by remember { mutableStateOf("10") }
     var message by rememberSaveable { mutableStateOf("") }
     val amount = amountText.toLongOrNull()
     val canSend = amount != null && amount in 1L..100_000L && amount <= availableCoins && !isSending
