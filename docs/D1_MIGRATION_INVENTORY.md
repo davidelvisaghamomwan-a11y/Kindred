@@ -237,3 +237,7 @@ The first Worker CI run exposed two Firestore query-shape type errors in `feedWo
 ## APK release workflow safety
 
 - The migration branch's APK workflow now publishes GitHub Releases only when `github.ref == refs/heads/main`. Migration-branch builds can still build APK artifacts for validation, but cannot intentionally replace the public latest release after this workflow change is active.
+
+- The Worker's 15-minute scheduled handler now purges expired D1 story rows and their owner-scoped R2 media in bounded batches, even when Firebase Admin service-account configuration is absent. Failed R2 cleanup leaves the expired row for a later retry.
+- Worker CI for the story cleanup stage passed type-checking, schema validation, and 47 executed tests (52 total, 5 skipped, 0 failed).
+- The APK workflow now cancels superseded builds per branch to avoid a backlog and publishes releases only from `main`. Earlier migration-branch runs had already created build tags before the release guard was added; the guard prevents future migration runs from publishing.
