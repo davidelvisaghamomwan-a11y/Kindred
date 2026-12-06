@@ -283,3 +283,35 @@ The first Worker CI run exposed two Firestore query-shape type errors in `feedWo
 - Verified the Worker settings still contain the existing Firebase project/database configuration and a configured Google service-account secret binding. Firebase Authentication remains the app's identity/login provider; this migration does not replace Firebase Auth or migrate passwords.
 - The latest migration-branch APK workflow run for commit `61b9c6a5fe0607df7d682e428b15d5e9fb87b767` completed successfully: APK build and unit tests passed.
 - Firestore export, R2 media transfer where required, D1 import, record-count parity checks, and repository cutover are still outstanding. Firestore has not been modified or deleted. Do not enable D1-backed production reads/writes until these checks pass.
+
+## Cutover blocker verification — 2026-12-06
+
+The live D1 database was queried after the raw archive completed. Results:
+- `firestore_document_archive`: 890 rows.
+- `firestore_migration_queue`: 65 collection paths.
+- `firestore_migration_state`: `DONE`, 890 archived documents, 65 collections scanned, no recorded error.
+- Normalized live tables queried (`users`, `public_profiles`, `posts`, `stories`, `messages`, `comments`): zero rows.
+
+Therefore the completed archive is not a completed application migration. No production feature should be switched to D1 until its records have been imported and parity/security checks pass.
+
+### Why Firestore reads are still occurring
+
+- `FeedAndDiscoveryConfig.useCloudflareFeedOffload` is false by default.
+- `CloudflareWorkerFeedDataSource` deliberately falls back to Firestore when the D1 feed returns an error or an empty result.
+- Discovery is still implemented through the Firestore repository.
+- `KindredRepository` and `SocialAndMediaRepository` still contain direct Firestore reads/listeners for profiles, discovery, social graph, stories, comments, and messaging-related data.
+- The background listener service is currently not started by `startIfEnabled`; push notifications are handled by FCM and in-app listeners remain in the ViewModel/repositories. Do not spend effort removing the dormant service as the primary read-cost fix.
+
+### Remaining work in required order
+
+1. **Normalized importer:** decode the archived Firestore value format; map each collection and nested document path to the D1 schema; preserve Firebase UID and document IDs; import parent rows before dependent rows; normalize UID arrays into relation tables; omit large Base64/media payloads from D1 after verified R2 transfer. Make the importer resumable, idempotent, batch-bounded, and report per-table source/import counts and rejects.
+2. **Media migration:** extract inline Base64 and ordered media/audio/video chunks from archive records; reconstruct and checksum each asset; write public media to the public bucket and private/verification media to the private bucket; update D1 storage paths only after successful object verification. The earlier live inventory found 45 public objects (~46.3 MB), zero private objects, and a verification selfie whose metadata says private while its object is public. Treat that object as a privacy incident to correct only after a verified private copy exists.
+3. **Worker API coverage:** implement authenticated, paginated, viewer-scoped D1 endpoints and authorization for discovery, follows/friend requests/friendships, swipes/matches, messages/read state/typing, comments, story views/likes, profile videos/highlights, notifications/FCM tokens, moderation, reports, presence, verification and gifts. Enforce private profiles, blocks, test-community boundaries, ownership and participant membership server-side.
+4. **Android cutover:** add API/repository adapters and move each feature's reads and writes to the Worker. Remove Firestore fallback only after that feature's D1 data and endpoints pass parity tests; otherwise an empty D1 response continues to trigger Firebase reads.
+5. **Realtime replacement:** replace Firestore snapshot listeners with bounded Worker polling or push/FCM-driven refresh; ensure refreshes are incremental and paginated, not full collection downloads.
+6. **Validation and release:** test migration idempotency/restart, row and relationship parity, media checksums/privacy, pagination, authorization, Android unit/instrumentation tests and production smoke tests. Reconcile the divergent branch and obtain green CI before merging.
+7. **Cutover:** deploy the verified Worker and Android release, monitor errors/read volume, then disable Firestore application reads/writes. Keep Firebase Authentication and Firestore source data available for rollback until the observation window and backup checks pass.
+
+### Archive checkpoint code correction
+
+The archive continuation code now binds all four SQL parameters and increments `documents_archived` by the actual number of documents in the fetched page, while incrementing `collections_scanned` only when that collection page is complete. This correction does not itself import archived documents into live application tables.
