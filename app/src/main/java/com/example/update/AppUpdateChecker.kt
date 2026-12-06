@@ -3,7 +3,6 @@ package com.example.update
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.app.DownloadManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -238,38 +237,13 @@ object AppUpdateChecker {
         }
     }
 
-    /**
-     * Downloads the signed release APK inside Android's DownloadManager. The user stays in
-     * Kindred; Android presents its standard package-installer confirmation when the download
-     * notification is opened. Android intentionally requires the user to approve installation.
-     */
-    fun downloadUpdate(context: Context, rawUrl: String, releaseTitle: String): Long? {
-        val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return null
-        if (uri.scheme != "https" || uri.host.isNullOrBlank()) return null
-        return runCatching {
-            val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            val request = DownloadManager.Request(uri)
-                .setTitle("Kindred update")
-                .setDescription("Downloading $releaseTitle")
-                .setMimeType("application/vnd.android.package-archive")
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setAllowedOverMetered(true)
-                .setAllowedOverRoaming(false)
-                .setDestinationInExternalFilesDir(
-                    context,
-                    android.os.Environment.DIRECTORY_DOWNLOADS,
-                    "kindred-update.apk"
-                )
-            manager.enqueue(request)
-        }.getOrNull()
-    }
-
-    /** Opens a validated HTTPS help/release page in the user's browser. */
     fun openExternalUpdateUrl(context: Context, rawUrl: String): Boolean {
-        val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return false
-        if (uri.scheme != "https" || uri.host.isNullOrBlank()) return false
+        val url = rawUrl.trim()
+        if (!url.startsWith("https://") && !url.startsWith("http://")) return false
         return runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
             context.startActivity(intent)
             true
         }.getOrDefault(false)

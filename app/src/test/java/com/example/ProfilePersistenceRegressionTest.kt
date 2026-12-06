@@ -31,8 +31,6 @@ class ProfilePersistenceRegressionTest {
         dateOfBirth = "1997-01-01",
         gender = gender,
         bio = bio,
-        cityLabel = "Lagos",
-        country = "Nigeria",
         interests = listOf("Music", "Running"),
         photoDataUrl = photoUrl,
         photoStoragePath = photoPath,
@@ -53,8 +51,6 @@ class ProfilePersistenceRegressionTest {
         gender: String? = null,
         age: Int? = null,
         bio: String = latest.bio,
-        city: String? = null,
-        country: String? = null,
         interests: List<String> = latest.interests,
         photos: List<String> = emptyList(),
         photoPaths: List<String> = emptyList(),
@@ -66,8 +62,6 @@ class ProfilePersistenceRegressionTest {
         computedAge = age,
         dateOfBirth = null,
         bio = bio,
-        cityLabel = city,
-        country = country,
         interests = interests,
         pronouns = null,
         profileLink = null,
@@ -88,8 +82,6 @@ class ProfilePersistenceRegressionTest {
         assertEquals("Trail runner and builder", merge.bio)
         // Fields the editor did not change are written with their stored value, not a default.
         assertEquals("Man", merge.firestoreFields["gender"])
-        assertEquals("Lagos", merge.firestoreFields["cityLabel"])
-        assertEquals("Nigeria", merge.firestoreFields["country"])
         assertEquals(29L, merge.firestoreFields["age"])
         assertEquals("he/him", merge.firestoreFields["pronouns"])
         assertEquals("https://alex.example", merge.firestoreFields["profileLink"])
@@ -165,13 +157,11 @@ class ProfilePersistenceRegressionTest {
     @Test
     fun partialEdit_keepsFieldsThatWereNotPassed() {
         val latest = storedProfile()
-        val merge = resolve(latest = latest, displayName = null, city = null, country = null)
+        val merge = resolve(latest = latest, displayName = null)
 
         assertEquals(latest.displayName, merge.displayName)
-        assertEquals(latest.cityLabel, merge.cityLabel)
-        assertEquals(latest.country, merge.country)
         assertEquals(latest.age, merge.age)
-        assertEquals(latest.displayName, merge.displayName)
+        assertEquals(latest.gender, merge.gender)
     }
 
     @Test
@@ -182,11 +172,9 @@ class ProfilePersistenceRegressionTest {
     }
 
     @Test
-    fun blankDisplayNameOrCity_neverOverwritesSavedValues() {
-        val merge = resolve(latest = storedProfile(), displayName = "   ", city = "", country = "")
+    fun blankDisplayName_neverOverwritesSavedValues() {
+        val merge = resolve(latest = storedProfile(), displayName = "   ")
 
         assertEquals("Alex Mercer", merge.displayName)
-        assertEquals("Lagos", merge.cityLabel)
-        assertEquals("Nigeria", merge.country)
     }
 }

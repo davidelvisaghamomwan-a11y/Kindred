@@ -2,22 +2,10 @@ name: Build Kindred APK
 
 on:
   push:
-    paths:
-      - 'app/**'
-      - 'gradle/**'
-      - 'build.gradle.kts'
-      - 'settings.gradle.kts'
-      - 'gradle.properties'
-      - '.github/workflows/build-apk.yml'
   workflow_dispatch:
 
 permissions:
   contents: write
-
-# Keep only the newest APK build for a branch; older commits are superseded.
-concurrency:
-  group: kindred-apk-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   build-apk:
@@ -130,6 +118,19 @@ jobs:
             app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
+      - name: Publish Direct APK Release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="build-${{ github.run_number }}"
+          cp app/build/outputs/apk/release/app-release.apk kindred-release.apk
+          cp app/build/outputs/apk/debug/app-debug.apk kindred-debug.apk
+          gh release create "$TAG" kindred-release.apk kindred-debug.apk \
+            --latest \
+            --title "Kindred APK #${{ github.run_number }}" \
+            --notes "Consistently signed release APK (kindred-release.apk) and debug APK for Kindred Build #${{ github.run_number }}."
+
       - name: Run unit tests
         run: >
           gradle :app:testDebugUnitTest
@@ -147,18 +148,3 @@ jobs:
             app/build/reports/tests/testDebugUnitTest/
             app/build/test-results/testDebugUnitTest/
           if-no-files-found: warn
-
-      - name: Publish Direct APK Release
-        if: github.ref == 'refs/heads/main'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="build-${{ github.run_number }}"
-          cp app/build/outputs/apk/release/app-release.apk kindred-release.apk
-          cp app/build/outputs/apk/debug/app-debug.apk kindred-debug.apk
-          gh release create "$TAG" kindred-release.apk kindred-debug.apk \
-            --latest \
-            --title "Kindred APK #${{ github.run_number }}" \
-            --notes "Consistently signed release APK (kindred-release.apk) and debug APK for Kindred Build #${{ github.run_number }}."
-

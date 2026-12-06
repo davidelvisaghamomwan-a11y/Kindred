@@ -21,7 +21,7 @@
     <string name="btn_send">Send message</string>
     <string name="btn_update_location">Refresh GPS</string>
     <string name="btn_save_profile">Save Profile</string>
-    <string name="btn_edit_profile">Edit Bio, Location, Interests &amp; Photos</string>
+    <string name="btn_edit_profile">Edit Bio, Interests &amp; Photos</string>
     <string name="edit_profile_title">Edit Profile</string>
     <string name="btn_save_changes">Save Changes</string>
     <string name="edit_profile_back_cd">Back to profile</string>
@@ -41,7 +41,7 @@
     <string name="chat_block_cd">Block user</string>
     <string name="inbox_search_cd">Search profiles or start a conversation</string>
     <string name="search_profiles_title">Search People</string>
-    <string name="search_profiles_placeholder">Search by name, city, or country...</string>
+    <string name="search_profiles_placeholder">Search by name or username...</string>
     <string name="btn_message_directly">Message</string>
     <string name="fcm_default_channel_id">kindred_messages</string>
     <string name="fcm_matches_channel_name">New Matches</string>
@@ -68,8 +68,6 @@
     <string name="chat_typing_label">typing…</string>
     <string name="chat_end_call_cd">End call</string>
     <string name="report_user_cd">Report profile</string>
-    <string name="location_gate_title">Share Your Location</string>
-    <string name="location_gate_subtitle">Kindred uses your city and country via GPS so people know where creators and friends are sharing from.</string>
     <string name="nav_video_feed">Reels</string>
     <string name="nav_active_users">Online</string>
     <string name="nav_who_likes_me">Activity</string>

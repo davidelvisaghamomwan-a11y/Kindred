@@ -46,7 +46,6 @@ function makePublicProfile(uid, created = pastDate(5000)) {
     age: 27,
     gender: uid === ALICE_UID ? "Woman" : "Man",
     bio: "Coffee walks, architecture, and weekend trail runs.",
-    cityLabel: "San Francisco",
     coarseLatitude: 37.77,
     coarseLongitude: -122.42,
     geohash: "9q8yyk8",
@@ -69,7 +68,6 @@ function makeGeoCellProfile(uid, cellId, created = pastDate(5000)) {
     age: 27,
     gender: uid === ALICE_UID ? "Woman" : "Man",
     bio: "Coffee walks, architecture, and weekend trail runs.",
-    cityLabel: "San Francisco",
     coarseLatitude: 37.77,
     coarseLongitude: -122.42,
     interests: ["Coffee", "Hiking", "Photography"],
@@ -1512,8 +1510,6 @@ test("A realistic full profile save succeeds and a forbidden value is still reje
     gender: "Non-binary",
     age: 28,
     dateOfBirth: "1998-05-04",
-    cityLabel: "San Francisco",
-    country: "United States",
     interests: ["Coffee", "Hiking", "Pottery"],
     photoDataUrl:
       "https://firebasestorage.googleapis.com/v0/b/demo/o/users%2Falice_123%2Fprofile_pictures%2Fphoto_0.jpg?alt=media",
@@ -2171,6 +2167,74 @@ test("Global Test Community protects isTestAccount spoofing, blocks test verific
     })
   );
 });
+
+test("Location tag fields (cityLabel, country, authorCity, authorCountry) are rejected on profiles, posts, reels, and stories", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = pastDate(5000);
+
+  await assertFails(
+    aliceDb.collection("publicProfiles").doc(ALICE_UID).set({
+      ...makePublicProfile(ALICE_UID, created),
+      cityLabel: "San Francisco",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("publicProfiles").doc(ALICE_UID).set({
+      ...makePublicProfile(ALICE_UID, created),
+      country: "United States",
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("publicProfiles").doc(ALICE_UID).set(makePublicProfile(ALICE_UID, created))
+  );
+
+  await assertFails(
+    aliceDb.collection("publicProfiles").doc(ALICE_UID).update({
+      cityLabel: "New York",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("publicProfiles").doc(ALICE_UID).update({
+      country: "Canada",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("feedPosts").doc("fp_loc_1").set({
+      userId: ALICE_UID,
+      authorName: "Alice",
+      authorCity: "Paris",
+      authorCountry: "France",
+      caption: "Morning coffee",
+      mediaType: "TEXT",
+      createdAt: created,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("videoPosts").doc("vp_loc_1").set({
+      userId: ALICE_UID,
+      authorName: "Alice",
+      authorCountry: "France",
+      caption: "Reel",
+      mediaDurationSec: 5,
+      chunkCount: 0,
+      createdAt: created,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("stories").doc("st_loc_1").set({
+      userId: ALICE_UID,
+      authorName: "Alice",
+      authorCountry: "France",
+      mediaType: "PHOTO",
+      expiresAtMs: Date.now() + 60000,
+      createdAt: created,
+    })
+  );
+});
+
 
 
 

@@ -101,7 +101,6 @@ import com.example.ui.components.VerifiedBadgeIcon
 import com.example.ui.components.PostCommentsSheet
 import com.example.ui.components.ProfileAvatarImage
 import com.example.ui.theme.EmeraldMint
-import com.example.util.CountryFlagHelper
 import com.example.util.MediaImageHelper
 import com.example.util.ProfileCompletionUtils
 import com.example.util.VideoClipHelper
@@ -219,8 +218,6 @@ fun ExploreSearchScreen(
                     val p = candidate.profile
                     p.username.contains(cleanQuery, ignoreCase = true) ||
                         p.displayName.contains(cleanQuery, ignoreCase = true) ||
-                        p.cityLabel.contains(cleanQuery, ignoreCase = true) ||
-                        p.country.contains(cleanQuery, ignoreCase = true) ||
                         p.bio.contains(cleanQuery, ignoreCase = true) ||
                         p.category.contains(cleanQuery, ignoreCase = true) ||
                         p.interests.any { it.contains(cleanQuery, ignoreCase = true) }
@@ -357,16 +354,12 @@ fun ExploreSearchScreen(
                     is ExplorePostItem.FeedEntry -> {
                         item.authorName.contains(cleanQuery, ignoreCase = true) ||
                             item.authorUsername.contains(cleanQuery, ignoreCase = true) ||
-                            item.post.caption.contains(cleanQuery, ignoreCase = true) ||
-                            item.post.location.contains(cleanQuery, ignoreCase = true) ||
-                            item.post.authorCity.orEmpty().contains(cleanQuery, ignoreCase = true) ||
-                            item.post.authorCountry.orEmpty().contains(cleanQuery, ignoreCase = true)
+                            item.post.caption.contains(cleanQuery, ignoreCase = true)
                     }
                     is ExplorePostItem.ReelEntry -> {
                         item.authorName.contains(cleanQuery, ignoreCase = true) ||
                             item.authorUsername.contains(cleanQuery, ignoreCase = true) ||
-                            item.videoPost.caption.contains(cleanQuery, ignoreCase = true) ||
-                            item.videoPost.authorCountry.orEmpty().contains(cleanQuery, ignoreCase = true)
+                            item.videoPost.caption.contains(cleanQuery, ignoreCase = true)
                     }
                 }
             }
@@ -1180,7 +1173,6 @@ fun ExploreSearchScreen(
                     userId = liveReel.userId,
                     authorName = liveReel.authorName,
                     authorPhoto = liveReel.authorPhoto,
-                    authorCountry = liveReel.authorCountry,
                     caption = liveReel.caption,
                     mediaType = "VIDEO",
                     mediaDataUrl = liveReel.mediaDataUrl,
@@ -1257,11 +1249,7 @@ private fun ExploreRecommendedAccountCard(
     onDismiss: () -> Unit
 ) {
     val profile = candidate.profile
-    val flag = CountryFlagHelper.flagEmojiForCountry(profile.country)
-    val subtitle = when {
-        profile.username.isNotBlank() -> "@${profile.username.trim()}"
-        else -> profile.formattedLocation()
-    }
+    val subtitle = profile.username.trim().takeIf { it.isNotBlank() }?.let { "@$it" }.orEmpty()
     val reasonLabel = when {
         followsYou && !isFollowing -> "Follows you"
         candidate.sharedInterests.isNotEmpty() -> "Likes ${candidate.sharedInterests.first()}"
@@ -1315,10 +1303,7 @@ private fun ExploreRecommendedAccountCard(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = buildString {
-                            append(profile.displayName.ifBlank { "Member" })
-                            if (flag.isNotBlank()) append(" $flag")
-                        },
+                        text = profile.displayName.ifBlank { "Member" },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -1342,14 +1327,16 @@ private fun ExploreRecommendedAccountCard(
                     )
                 }
 
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center
-                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                }
 
                 Text(
                     text = reasonLabel,
@@ -1418,7 +1405,6 @@ private fun ExploreSearchUserRow(
     onClick: () -> Unit
 ) {
     val profile = candidate.profile
-    val flag = CountryFlagHelper.flagEmojiForCountry(profile.country)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1463,18 +1449,8 @@ private fun ExploreSearchUserRow(
                     isTestAccount = profile.isTestAccount,
                     isModerator = isModerator
                 )
-                if (flag.isNotBlank()) {
-                    Text(text = flag, style = MaterialTheme.typography.bodySmall)
-                }
             }
-            val locationPart = listOfNotNull(
-                profile.cityLabel.takeIf { it.isNotBlank() },
-                profile.country.takeIf { it.isNotBlank() }
-            ).joinToString(", ")
-            val subtitle = listOfNotNull(
-                profile.username.trim().takeIf { it.isNotBlank() }?.let { "@$it" },
-                locationPart.takeIf { it.isNotBlank() }
-            ).joinToString(" • ")
+            val subtitle = profile.username.trim().takeIf { it.isNotBlank() }?.let { "@$it" }.orEmpty()
             if (subtitle.isNotBlank()) {
                 Text(
                     text = subtitle,

@@ -7,7 +7,6 @@ import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.OnProgressListener
 import com.google.firebase.storage.StorageException
@@ -775,24 +774,21 @@ class CloudMediaStorageService(
                 }
             }
             val rawMsg = error.localizedMessage?.trim().orEmpty()
-            // A Firestore rejection is not a Storage problem: report it against the write that
-            // was refused so the message does not send anyone to the Storage console.
-            val firestoreEx = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
+            val d1Ex = generateSequence(error) { it.cause }
+                .filterIsInstance<D1ApiException>()
                 .firstOrNull()
-            if (firestoreEx != null ||
-                rawMsg.contains("PERMISSION_DENIED") ||
-                rawMsg.contains("Missing or insufficient permissions", ignoreCase = true) ||
-                rawMsg.contains("firestore", ignoreCase = true)
+            if (d1Ex != null ||
+                rawMsg.contains("D1_", ignoreCase = true) ||
+                rawMsg.contains("WORKER_UNCONFIGURED", ignoreCase = true)
             ) {
-                return formatFirestoreWriteError(firestoreEx, rawMsg, operation, documentPath)
+                return formatD1WriteError(d1Ex, rawMsg, operation, documentPath)
             }
             return when {
                 rawMsg.contains("403") || rawMsg.contains("permission", ignoreCase = true) ->
                     "Storage permission denied: $rawMsg"
                 rawMsg.contains("bucket", ignoreCase = true) ||
                     rawMsg.contains("Object does not exist", ignoreCase = true) ->
-                    "Firebase Storage location error: $rawMsg"
+                    "Cloud R2 storage location error: $rawMsg"
                 rawMsg.contains("auth", ignoreCase = true) || rawMsg.contains("sign in", ignoreCase = true) ->
                     rawMsg
                 error is IOException ->
@@ -802,34 +798,25 @@ class CloudMediaStorageService(
             }
         }
 
-        /**
-         * Names the Firestore write that was refused (operation + document path) instead of
-         * reporting it as a Storage permission failure.
-         */
-        private fun formatFirestoreWriteError(
-            error: FirebaseFirestoreException?,
+        private fun formatD1WriteError(
+            error: D1ApiException?,
             rawMsg: String,
             operation: String?,
             documentPath: String?
         ): String {
             val op = operation?.trim()?.takeIf { it.isNotBlank() } ?: "write"
-            val where = documentPath?.trim()?.takeIf { it.isNotBlank() }?.let { " to $it" }.orEmpty()
-            val detail = rawMsg.ifBlank { error?.message?.trim().orEmpty() }
+            val where = documentPath?.trim()?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+            val detail = error?.message?.trim().orEmpty().ifBlank { rawMsg }
             return when {
-                error?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
-                    rawMsg.contains("PERMISSION_DENIED") ||
-                    rawMsg.contains("Missing or insufficient permissions", ignoreCase = true) ->
-                    "Firestore rejected the $op$where: missing or insufficient permissions. " +
-                        "One of the values being saved is not allowed by the Firestore rules."
-                error?.code == FirebaseFirestoreException.Code.UNAUTHENTICATED ->
-                    "Firestore rejected the $op$where: this session is no longer signed in. " +
-                        "Please sign in again."
-                error?.code == FirebaseFirestoreException.Code.NOT_FOUND ->
-                    "Firestore could not find the document for the $op$where."
-                error?.code == FirebaseFirestoreException.Code.UNAVAILABLE ->
-                    "Firestore was unreachable during the $op$where. Check your connection and retry."
-                else -> "Firestore $op failed$where: " +
-                    detail.ifBlank { error?.code?.name ?: "unknown error" }
+                error?.httpStatus == 401 ->
+                    "Authentication expired during $op$where. Please sign in again."
+                error?.httpStatus == 403 ->
+                    "Cloudflare Worker rejected the $op$where: $detail"
+                error?.httpStatus == 404 ->
+                    "Requested record was not found for $op$where."
+                error?.httpStatus == 503 || error?.errorCode == "D1_UNAVAILABLE" ->
+                    "Cloudflare D1 database is temporarily unavailable during $op$where. Please retry."
+                else -> "Cloudflare D1 $op failed$where: ${detail.ifBlank { error?.errorCode ?: "unknown error" }}"
             }
         }
 

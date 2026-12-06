@@ -45,8 +45,7 @@ class ProfileRedesignUiTest {
             username = "alex.morgan",
             bio = "Building social experiences 🚀",
             pronouns = "she/her",
-            profileLink = "https://github.com",
-            country = "United States"
+            profileLink = "https://github.com"
         )
         val samplePost = FeedPost(
             id = "fp_alex",
@@ -104,8 +103,7 @@ class ProfileRedesignUiTest {
             userId = "u_target",
             displayName = "Maya Lin",
             username = "maya.design",
-            bio = "Product designer & artist 🎨",
-            country = "Canada"
+            bio = "Product designer & artist 🎨"
         )
         var isFollowingState by mutableStateOf(false)
         var messagedPartner: PublicProfile? = null

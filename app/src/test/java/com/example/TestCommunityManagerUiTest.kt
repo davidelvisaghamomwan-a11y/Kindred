@@ -88,8 +88,6 @@ class TestCommunityManagerUiTest {
                     seedIndex = 1,
                     username = "camila_rio",
                     displayName = "Camila",
-                    country = "Brazil",
-                    cityLabel = "Rio de Janeiro",
                     gender = "Woman",
                     age = 24,
                     avatarUrl = "",

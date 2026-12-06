@@ -27,12 +27,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.LooperMode
 import kotlin.math.abs
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w412dp-h915dp-xxhdpi")
-@LooperMode(LooperMode.Mode.PAUSED)
 class ReelsScreenUiTest {
 
     @get:Rule
@@ -40,20 +38,15 @@ class ReelsScreenUiTest {
 
     @Test
     fun videoFeedScreen_supportsVerticalSwipeLikeCommentSaveFollowAndMute() {
-        // The active Reel intentionally has an infinite rotating artwork animation.
-        // Freeze the Compose test clock so Espresso can become idle deterministically.
-        composeTestRule.mainClock.autoAdvance = false
         val creator1 = PublicProfile(
             userId = "creator_1",
             displayName = "Elena Vance",
-            username = "elena.v",
-            country = "United Kingdom"
+            username = "elena.v"
         )
         val creator2 = PublicProfile(
             userId = "creator_2",
             displayName = "Mateo Silva",
-            username = "mateo.films",
-            country = "Spain"
+            username = "mateo.films"
         )
         val reel1 = VideoPost(
             id = "reel_a",
@@ -153,37 +146,31 @@ class ReelsScreenUiTest {
 
         // Toggle Follow -> updates to Following
         composeTestRule.onNodeWithTag("reel_follow_btn_reel_a").performClick()
-        composeTestRule.mainClock.advanceTimeBy(500L)
         composeTestRule.waitForIdle()
         assertTrue(creator1.userId in followingState.value)
         composeTestRule.onNodeWithText("Following").assertIsDisplayed()
 
         // Toggle Like -> updates likedByUids
         composeTestRule.onNodeWithTag("reel_like_btn_reel_a").performClick()
-        composeTestRule.mainClock.advanceTimeBy(500L)
         composeTestRule.waitForIdle()
         assertTrue("me_1" in reelsState.value.first().likedByUids)
 
         // Toggle Save -> updates savedByUids and label becomes Saved
         composeTestRule.onAllNodesWithText("Save")[0].assertIsDisplayed()
         composeTestRule.onNodeWithTag("reel_save_btn_reel_a").performClick()
-        composeTestRule.mainClock.advanceTimeBy(500L)
         composeTestRule.waitForIdle()
         assertTrue("me_1" in reelsState.value.first().savedByUids)
         composeTestRule.onNodeWithText("Saved").assertIsDisplayed()
 
         // Toggle Mute / Unmute
         composeTestRule.onNodeWithTag("reel_mute_btn_reel_a").performClick()
-        // The feedback pill is intentionally transient; do not wait for all
-        // idling work because that advances its 1.1s dismissal delay.
-        composeTestRule.mainClock.advanceTimeBy(200L)
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("reels_mute_status_pill").assertIsDisplayed()
 
         // Swipe vertically to next Reel
         composeTestRule.onNodeWithTag("reels_vertical_pager").performTouchInput {
             swipeUp()
         }
-        composeTestRule.mainClock.advanceTimeBy(700L)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("reel_page_reel_b").assertIsDisplayed()
         composeTestRule.onAllNodesWithText("@mateo.films", substring = true)[0].assertIsDisplayed()
@@ -194,8 +181,6 @@ class ReelsScreenUiTest {
     @Test
     @Config(sdk = [35], qualifiers = "w900dp-h640dp-xxhdpi")
     fun videoFeedScreen_enforces9By16StageOnWideLandscapeViewport() {
-        // Prevent the active Reel's intentional infinite rotation from blocking Espresso idleness.
-        composeTestRule.mainClock.autoAdvance = false
         val reel = VideoPost(
             id = "reel_wide",
             userId = "creator_1",

@@ -115,7 +115,6 @@ import com.example.ui.components.PostCommentsSheet
 import com.example.ui.components.ProfileAvatarImage
 import com.example.ui.components.VerifiedBadgeIcon
 import com.example.ui.theme.CoralRose
-import com.example.util.CountryFlagHelper
 import com.example.util.MediaImageHelper
 import com.example.util.PreparedVideoUpload
 import com.example.util.VideoClipHelper
@@ -594,7 +593,6 @@ fun VideoFeedScreen(
                 userId = livePost.userId,
                 authorName = livePost.authorName,
                 authorPhoto = livePost.authorPhoto,
-                authorCountry = livePost.authorCountry,
                 caption = livePost.caption,
                 mediaType = "VIDEO",
                 mediaDataUrl = livePost.mediaDataUrl,
@@ -737,9 +735,6 @@ private fun ReelPageItem(
         }
     }
     val displayAuthorPhoto = authorProfile?.allProfilePhotos()?.firstOrNull() ?: post.authorPhoto
-    val flag = CountryFlagHelper.flagEmojiForCountry(
-        authorProfile?.country?.takeIf { it.isNotBlank() } ?: post.authorCountry.orEmpty()
-    )
 
     BoxWithConstraints(
         modifier = Modifier
@@ -936,10 +931,7 @@ private fun ReelPageItem(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Text(
-                                    text = buildString {
-                                        append(displayUsername)
-                                        if (flag.isNotBlank()) append(" $flag")
-                                    },
+                                    text = displayUsername,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White,

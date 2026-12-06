@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CloudMediaStorageService
+import com.example.data.D1ApiException
 import com.example.data.KindredRepository
 import com.example.data.SocialAndMediaRepository
 import com.example.model.CallAudioChunk
@@ -16,9 +17,6 @@ import com.example.model.TypingStatus
 import com.example.model.UiState
 import com.example.model.UserPresence
 import com.example.util.PreparedVideoUpload
-import com.google.firebase.Firebase
-import com.google.firebase.firestore.FirebaseFirestoreException
-import com.google.firebase.firestore.firestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -38,7 +36,7 @@ import java.io.File
 
 /**
  * Dedicated ViewModel for standalone [com.example.ui.screens.ChatScreen] invocations,
- * managing real-time Firestore messages, read receipts, typing indicators, partner presence,
+ * managing Cloudflare D1 messages, read receipts, typing indicators, partner presence,
  * call signaling, and live call video frames for a single match thread.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -62,11 +60,11 @@ class ChatViewModel(
         }
         .map<List<ChatMessage>, UiState<List<ChatMessage>>> { UiState.Success(it) }
         .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
+            val d1Error = generateSequence(error) { it.cause }
+                .filterIsInstance<D1ApiException>()
                 .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val rootError = firestoreError ?: error
+            if (d1Error == null && error is CancellationException) throw error
+            val rootError = d1Error ?: error
             Log.w(TAG, "Error observing chat messages for match=$matchId", rootError)
             emit(UiState.Error(rootError.message ?: "Failed to load chat messages"))
         }
@@ -81,11 +79,11 @@ class ChatViewModel(
     } else {
         repository.observeUserPresence(partnerUserId, currentUserId)
             .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
+                val d1Error = generateSequence(error) { it.cause }
+                    .filterIsInstance<D1ApiException>()
                     .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                Log.w(TAG, "Error observing presence for $partnerUserId", firestoreError ?: error)
+                if (d1Error == null && error is CancellationException) throw error
+                Log.w(TAG, "Error observing presence for $partnerUserId", d1Error ?: error)
                 emit(null)
             }
             .stateIn(
@@ -314,7 +312,6 @@ class ChatViewModel(
             cacheKey = message.id.ifBlank { "msg_video" },
             inlineDataUrl = message.mediaDataUrl,
             chunkCount = message.mediaChunkCount,
-            chunksCollection = repo.messageMediaChunksRef(message.matchId.ifBlank { matchId }, message.id),
             storagePath = message.mediaStoragePath
         )
     }

@@ -188,7 +188,6 @@ private fun ActiveMemberRowCard(
     onMessage: () -> Unit
 ) {
     val profile = item.profile
-    val flag = profile.flagEmoji()
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -224,17 +223,14 @@ private fun ActiveMemberRowCard(
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = buildString {
-                        append("${profile.displayName}, ${profile.age}")
-                        if (flag.isNotBlank()) append(" $flag")
-                    },
+                    text = "${profile.displayName}, ${profile.age}",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${item.statusLabel} • ${profile.formattedLocation()}",
+                    text = item.statusLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = if (item.isOnline) EmeraldMint else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

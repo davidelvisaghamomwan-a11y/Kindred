@@ -9,8 +9,6 @@ export interface FictionalProfileSeed {
   displayName: string;
   age: number;
   gender: "Woman" | "Man" | "Non-binary";
-  cityLabel: string;
-  country: string;
   coarseLatitude: number;
   coarseLongitude: number;
   bio: string;
@@ -749,8 +747,6 @@ export const FICTIONAL_TEST_PROFILES: FictionalProfileSeed[] = RAW_SEEDS.map((s,
     displayName: s.displayName,
     age: s.age,
     gender: s.gender,
-    cityLabel: s.city,
-    country: s.country,
     coarseLatitude: s.lat,
     coarseLongitude: s.lng,
     bio: s.bio,
@@ -762,49 +758,49 @@ export const FICTIONAL_TEST_PROFILES: FictionalProfileSeed[] = RAW_SEEDS.map((s,
 });
 
 export const POST_CAPTION_TEMPLATES: string[] = [
-  "Morning light around {city} hits differently before the rush starts.",
-  "Stopped by a favorite neighborhood spot in {city} for coffee and quiet planning.",
-  "Testing a new color palette during a slow afternoon walk in {city}.",
+  "Morning light hits differently before the rush starts.",
+  "Stopped by a favorite quiet spot for coffee and planning.",
+  "Testing a new color palette during a slow afternoon walk.",
   "Grateful for crisp skies and a long walk after wrapping up today's work.",
-  "Weekend ritual in {city}: fresh air, good music, and a notebook.",
+  "Weekend ritual: fresh air, good music, and a notebook.",
   "Golden hour caught me completely off guard on the way home.",
-  "Little details around {country} that always remind me to slow down.",
+  "Little everyday details that always remind me to slow down.",
   "Trying out a new {interest} project this week and loving the momentum.",
 ];
 
 export const STORY_CAPTION_TEMPLATES: string[] = [
-  "Quick check-in from {city}",
-  "Sunset views in {city} today",
+  "Quick afternoon check-in",
+  "Sunset views today",
   "Morning coffee before heading out",
   "Weekend mood: {interest} + sunshine",
-  "Exploring a quiet corner of {city}",
+  "Exploring a quiet creative corner",
 ];
 
 export const COMMENT_TEMPLATES: string[] = [
   "The colors in this frame are gorgeous!",
-  "Looks like such a peaceful spot in {city}.",
+  "Looks like such a peaceful spot.",
   "This totally made my morning scroll better.",
-  "Love the vibe here — adding {city} to my travel list!",
+  "Love the vibe here — saving this for inspiration!",
   "Always appreciate your perspective on {interest}.",
   "Such warm light in this shot!",
-  "Hope your week in {city} is going great!",
+  "Hope your week is going great!",
   "Simple moments like this are the best.",
 ];
 
 export const REPLY_TEMPLATES: string[] = [
   "Thank you so much! It was such a calm morning.",
-  "You would genuinely love this neighborhood if you visit!",
+  "You would genuinely love this atmosphere!",
   "Appreciate you stopping by — more shots soon.",
   "Haha right? Couldn't walk past without taking a photo.",
-  "Sending good vibes right back from {city}!",
+  "Sending good vibes right back to you!",
 ];
 
 export const DM_MESSAGE_TEMPLATES: string[] = [
-  "Hey {recipient}! Loved your recent post from {senderCity} — how has your week been?",
+  "Hey {recipient}! Loved your recent post — how has your week been?",
   "Hi {recipient}, saw we both enjoy {sharedInterest}. Any favorite recommendations lately?",
-  "Hey! Your photos from {recipientCity} always look so calm and welcoming.",
+  "Hey! Your recent photos always look so calm and welcoming.",
   "Good to connect here! What kind of {sharedInterest} projects are you into right now?",
-  "Quick hello from {senderCity}! Hope you're having an awesome day.",
+  "Quick hello! Hope you're having an awesome day.",
 ];
 
 export function renderTemplate(

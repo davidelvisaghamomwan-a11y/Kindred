@@ -98,7 +98,7 @@ class EditProfileAndUsernameTest {
                         defaultDisplayName = "Alex",
                         isBusy = false,
                         onBack = {},
-                        onSaveChanges = { _, _, _, _, _ -> },
+                        onSaveChanges = { _, _, _ -> },
                         onStatusMessage = {}
                     )
                 }
@@ -151,7 +151,7 @@ class EditProfileAndUsernameTest {
                             defaultDisplayName = "Alex Mercer",
                             isBusy = false,
                             onBack = { showEdit.value = false },
-                            onSaveChanges = { _, _, _, _, _ -> },
+                            onSaveChanges = { _, _, _ -> },
                             onCheckUsernameAvailable = { candidate ->
                                 Result.success(candidate != "taken_user")
                             },
@@ -222,7 +222,7 @@ class EditProfileAndUsernameTest {
                         defaultDisplayName = "Alex Mercer",
                         isBusy = false,
                         onBack = {},
-                        onSaveChanges = { _, _, _, _, _ -> },
+                        onSaveChanges = { _, _, _ -> },
                         onStatusMessage = {}
                     )
                 }
@@ -255,7 +255,7 @@ class EditProfileAndUsernameTest {
                         defaultDisplayName = "Alex Mercer",
                         isBusy = false,
                         onBack = {},
-                        onSaveChanges = { _, _, _, _, _ -> },
+                        onSaveChanges = { _, _, _ -> },
                         onStatusMessage = {}
                     )
                 }
@@ -295,7 +295,7 @@ class EditProfileAndUsernameTest {
                             defaultDisplayName = "Alex Mercer",
                             isBusy = false,
                             onBack = { showEdit.value = false },
-                            onSaveChanges = { _, _, _, _, _ -> },
+                            onSaveChanges = { _, _, _ -> },
                             onSaveProfileChanges = { _, _, _, _, _, _, _, _, onDone ->
                                 attempts++
                                 onDone(false, "Your profile changes could not be saved. Please try again.")

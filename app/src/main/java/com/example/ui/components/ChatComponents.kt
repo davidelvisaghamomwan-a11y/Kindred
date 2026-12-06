@@ -58,12 +58,12 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Gif
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VideoLibrary
@@ -112,7 +112,6 @@ import com.example.model.PublicProfile
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.CoralRose
 import com.example.ui.theme.EmeraldMint
-import com.example.util.LocationAndGeoHelper
 import com.example.util.VideoClipHelper
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -1030,9 +1029,10 @@ internal fun PartnerProfileQuickSheet(
     isFavorited: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null
 ) {
-    val profilePhoto = partner.activeProfilePhotoUrl()
-    val flag = partner.flagEmoji()
-    var showProfilePhoto by remember(partner.userId) { mutableStateOf(false) }
+    val photos = remember(partner.userId, partner.photoDataUrl, partner.profilePhotos) {
+        partner.activeProfilePhotos()
+    }
+    var galleryStartIndex by remember(partner.userId) { mutableStateOf<Int?>(null) }
 
     Column(
         modifier = Modifier
@@ -1050,7 +1050,7 @@ internal fun PartnerProfileQuickSheet(
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .clickable(enabled = profilePhoto?.isNotBlank() == true) { showProfilePhoto = true }
+                    .clickable(enabled = photos.isNotEmpty()) { galleryStartIndex = 0 }
                     .testTag("partner_sheet_avatar")
             ) {
                 ProfileAvatarImage(
@@ -1062,44 +1062,74 @@ internal fun PartnerProfileQuickSheet(
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+                Text(
+                    text = "${partner.displayName}, ${partner.age}",
+                    style = MaterialTheme.typography.headlineSmall
+                )
+                val usernameHandle = partner.username.trim().takeIf { it.isNotBlank() }?.let { "@$it" }
+                if (usernameHandle != null) {
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "${partner.displayName}, ${partner.age}",
-                        style = MaterialTheme.typography.headlineSmall
-                    )
-                    if (flag.isNotBlank()) {
-                        Text(
-                            text = flag,
-                            style = MaterialTheme.typography.titleLarge,
-                            modifier = Modifier.testTag("partner_sheet_country_flag")
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.LocationOn,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = buildString {
-                            append(partner.formattedLocation())
-                            if (distanceKm != null) {
-                                append(" • ")
-                                append(LocationAndGeoHelper.formatDistanceLabel(distanceKm))
-                            }
-                        },
+                        text = usernameHandle,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+        }
+
+        if (photos.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Profile Photos (${photos.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    FilledTonalButton(
+                        onClick = { galleryStartIndex = 0 },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("sheet_view_photos_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PhotoLibrary,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("View Photos (${photos.size})")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    photos.forEachIndexed { index, photoUrl ->
+                        Box(
+                            modifier = Modifier
+                                .size(width = 88.dp, height = 108.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { galleryStartIndex = index }
+                                .testTag("partner_photo_thumb_$index")
+                        ) {
+                            ProfileAvatarImage(
+                                photoDataUrl = photoUrl,
+                                displayName = partner.displayName,
+                                seed = partner.avatarSeed,
+                                modifier = Modifier.fillMaxSize(),
+                                shape = RoundedCornerShape(14.dp),
+                                initialsFontSizeSp = 24
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1313,29 +1343,14 @@ internal fun PartnerProfileQuickSheet(
         }
     }
 
-    if (showProfilePhoto && profilePhoto?.isNotBlank() == true) {
-        Dialog(
-            onDismissRequest = { showProfilePhoto = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-                    .clickable { showProfilePhoto = false }
-                    .testTag("partner_profile_photo_preview"),
-                contentAlignment = Alignment.Center
-            ) {
-                ProfileAvatarImage(
-                    photoDataUrl = profilePhoto,
-                    displayName = partner.displayName,
-                    seed = partner.avatarSeed,
-                    modifier = Modifier.fillMaxSize(),
-                    shape = RoundedCornerShape(0.dp),
-                    initialsFontSizeSp = 64
-                )
-            }
-        }
+    val startIdx = galleryStartIndex
+    if (startIdx != null && photos.isNotEmpty()) {
+        PartnerPhotoGalleryDialog(
+            photos = photos,
+            initialIndex = startIdx,
+            partnerName = partner.displayName,
+            onDismiss = { galleryStartIndex = null }
+        )
     }
 }
 

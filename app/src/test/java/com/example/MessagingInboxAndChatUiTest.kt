@@ -39,17 +39,13 @@ class MessagingInboxAndChatUiTest {
             userId = "partner_1",
             displayName = "Sienna Miller",
             username = "siennamiller",
-            age = 26,
-            cityLabel = "London",
-            country = "United Kingdom"
+            age = 26
         )
         val partner2 = PublicProfile(
             userId = "partner_2",
             displayName = "Marcus Vance",
             username = "marcusvance",
-            age = 28,
-            cityLabel = "Paris",
-            country = "France"
+            age = 28
         )
 
         val match1 = MatchRecord(

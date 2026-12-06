@@ -103,7 +103,6 @@ import com.example.model.FeedPost
 import com.example.model.KindredConstants
 import com.example.model.PublicProfile
 import com.example.ui.theme.CoralRose
-import com.example.util.CountryFlagHelper
 import com.example.util.MediaImageHelper
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -382,10 +381,10 @@ fun InstagramFeedPostCard(
                     )
                 }
 
-                val secondaryMetadata = when {
-                    post.mediaType == "VIDEO" -> "$displayAuthorName • Original audio"
-                    post.location.isNotBlank() -> post.location
-                    else -> ""
+                val secondaryMetadata = if (post.mediaType == "VIDEO") {
+                    "$displayAuthorName • Original audio"
+                } else {
+                    ""
                 }
                 if (secondaryMetadata.isNotBlank()) {
                     Text(

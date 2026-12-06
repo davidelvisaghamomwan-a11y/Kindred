@@ -1,340 +1,665 @@
-import { extractBearerToken, verifyFirebaseIdToken } from "./firebaseAuth.ts";
+import {
+  asBoolInt,
+  asCleanString,
+  asOptionalInt,
+  clampLimit,
+  clampOffset,
+  getBlockedUidSet,
+  isAdminEmail,
+  jsonOk,
+  parseJsonStringArray,
+  readJsonObject,
+  requireDb,
+  requireValidId,
+  validateR2StoragePathOwnedOrEmpty,
+  validateSafeMediaUrlOrEmpty,
+} from "./d1Utils.ts";
 import { HttpError } from "./types.ts";
-import { profileVisibilityAllowed } from "./d1Social.ts";
 import type { Env, VerifiedFirebaseUser } from "./types.ts";
 
-interface PostDeps {
-  nowMs: number;
-  nowSec?: () => number;
-  fetcher?: typeof fetch;
-  overrideKeyByKid?: (kid: string) => Promise<CryptoKey | null>;
-  isStaff?: (uid: string, email?: string, emailVerified?: boolean) => Promise<boolean>;
-}
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
-  status,
-  headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" },
-});
-const iso = (ms: number) => new Date(ms).toISOString();
-const inlineData = (value: unknown): boolean => {
-  if (typeof value === "string") return /^data:[^,]*;base64,/i.test(value.trim());
-  if (Array.isArray(value)) return value.some(inlineData);
-  if (value && typeof value === "object") return Object.values(value as Record<string, unknown>).some(inlineData);
-  return false;
-};
-export function d1PostVisibilityAllowed(level: unknown, follower: boolean, isStaff = false): boolean {
-  if (isStaff) return true;
-  if (typeof level !== "string") return false;
-  const normalized = level.toUpperCase();
-  if (normalized === "EVERYONE") return true;
-  if (normalized === "FOLLOWERS_ONLY" || normalized === "FRIENDS_ONLY" || normalized === "MATCHES_AND_FRIENDS") return follower;
-  return false;
-}
-export function parseD1PostCursor(rawCursor: string | null): { createdAt: string | null; id: string | null } {
-  if (!rawCursor) return { createdAt: null, id: null };
-  if (rawCursor.length > 256) throw new HttpError(400, "INVALID_CURSOR", "Invalid feed cursor.");
-  const separator = rawCursor.lastIndexOf("|");
-  if (separator <= 0 || separator === rawCursor.length - 1) throw new HttpError(400, "INVALID_CURSOR", "Invalid feed cursor.");
-  return { createdAt: rawCursor.slice(0, separator), id: rawCursor.slice(separator + 1) };
-}
-export function isValidD1PostStorageKey(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && value.length <= 1024 &&
-    !value.startsWith("/") && !value.includes("..") && !/^https?:\/\//i.test(value) &&
-    !/^data:/i.test(value) && !value.includes("\\");
-}
-export function isD1PostMediaOwnedBy(uid: string, key: string): boolean {
-  return key.startsWith(`users/${uid}/feed_posts/`) || key.startsWith(`users/${uid}/reels/`);
-}
-function safePostPayload(input: Record<string, unknown>, author: Record<string, unknown>): Record<string, unknown> {
-  if (inlineData(input)) throw new HttpError(413, "INLINE_MEDIA_NOT_ALLOWED", "Upload post media to Cloudflare R2 before creating a post.");
-  const caption = typeof input.caption === "string" ? input.caption.trim() : "";
-  if (caption.length > 2200) throw new HttpError(400, "CAPTION_TOO_LONG", "Post captions cannot exceed 2200 characters.");
-  const mediaType = typeof input.mediaType === "string" ? input.mediaType.toUpperCase() : "NONE";
-  if (!["NONE", "PHOTO", "VIDEO", "CAROUSEL"].includes(mediaType)) throw new HttpError(400, "INVALID_MEDIA_TYPE", "Unsupported post media type.");
-  if (mediaType === "NONE" && !caption) throw new HttpError(400, "EMPTY_POST", "A post needs a caption or media.");
-  const paths = Array.isArray(input.mediaStoragePaths) ? input.mediaStoragePaths : [];
-  if (paths.length > 10 || paths.some(path => !isValidD1PostStorageKey(path))) throw new HttpError(400, "INVALID_MEDIA_REFERENCE", "Post media must use valid R2 object keys.");
-  const single = input.mediaStoragePath;
-  if (single !== undefined && single !== null && !isValidD1PostStorageKey(single)) throw new HttpError(400, "INVALID_MEDIA_REFERENCE", "Post media must use a valid R2 object key.");
-  const thumb = input.thumbnailStoragePath;
-  if (thumb !== undefined && thumb !== null && !isValidD1PostStorageKey(thumb)) throw new HttpError(400, "INVALID_MEDIA_REFERENCE", "Post thumbnail must use a valid R2 object key.");
-  if (mediaType !== "NONE" && !single && paths.length === 0) throw new HttpError(400, "MEDIA_REQUIRED", "Upload media to R2 before creating this post.");
+function mapFeedPost(
+  row: Record<string, unknown>,
+  likedIds: Set<string>,
+  savedIds: Set<string>
+): Record<string, unknown> {
+  const id = String(row.id ?? "");
   return {
-    userId: "", // filled with verified UID by caller
-    authorId: "",
-    authorName: String(author.displayName ?? "").slice(0, 80),
-    authorPhoto: typeof author.photoStoragePath === "string" ? author.photoStoragePath : null,
-    authorCountry: typeof author.country === "string" ? author.country : null,
-    authorCity: typeof author.cityLabel === "string" ? author.cityLabel : null,
-    caption,
-    mediaType,
-    mediaStoragePath: single ?? null,
-    mediaStoragePaths: paths,
-    thumbnailStoragePath: thumb ?? null,
-    mediaMimeType: typeof input.mediaMimeType === "string" ? input.mediaMimeType.slice(0, 100) : null,
-    mediaDurationSec: Math.max(0, Math.min(3600, Number(input.mediaDurationSec ?? 0) || 0)),
-    mediaByteSize: Math.max(0, Math.min(100_000_000, Number(input.mediaByteSize ?? 0) || 0)),
-    location: typeof input.location === "string" ? input.location.trim().slice(0, 160) : "",
-    likedByUids: [],
-    likesCount: 0,
-    savedByUids: [],
-    commentCount: 0,
+    id,
+    postId: String(row.post_id ?? id),
+    userId: String(row.user_id ?? ""),
+    authorName: String(row.author_name ?? ""),
+    authorUsername: String(row.author_username ?? ""),
+    authorPhotoUrl: String(row.author_photo_url ?? ""),
+    authorVerified: Boolean(row.author_verified),
+    caption: String(row.caption ?? ""),
+    mediaType: String(row.media_type ?? "PHOTO"),
+    mediaUrl: String(row.media_url ?? ""),
+    thumbnailUrl: String(row.thumbnail_url ?? ""),
+    mediaUrls: parseJsonStringArray(row.media_urls_json),
+    mediaStoragePath: String(row.media_storage_path ?? ""),
+    mediaStoragePaths: parseJsonStringArray(row.media_storage_paths_json),
+    durationMs: Number(row.duration_ms ?? 0),
+    likeCount: Number(row.like_count ?? 0),
+    commentCount: Number(row.comment_count ?? 0),
+    saveCount: Number(row.save_count ?? 0),
+    likedByMe: likedIds.has(id),
+    savedByMe: savedIds.has(id),
+    createdAtMs: Number(row.created_at_ms ?? 0),
+    updatedAtMs: Number(row.updated_at_ms ?? 0),
   };
 }
-async function authenticate(request: Request, env: Env, deps: PostDeps): Promise<VerifiedFirebaseUser> {
-  if (!env.FIREBASE_PROJECT_ID?.trim()) throw new HttpError(500, "SERVER_MISCONFIGURED", "Firebase project is not configured.");
-  return verifyFirebaseIdToken(extractBearerToken(request), {
-    projectId: env.FIREBASE_PROJECT_ID, nowSec: deps.nowSec?.(), fetcher: deps.fetcher, overrideKeyByKid: deps.overrideKeyByKid,
-  });
-}
-async function blocked(db: D1Database, a: string, b: string): Promise<boolean> {
-  return Boolean(await db.prepare("SELECT 1 FROM blocks WHERE (blocker_uid=? AND blocked_uid=?) OR (blocker_uid=? AND blocked_uid=?) LIMIT 1").bind(a, b, b, a).first());
-}
-async function staff(deps: PostDeps, user: VerifiedFirebaseUser): Promise<boolean> {
-  return deps.isStaff ? deps.isStaff(user.uid, user.email, user.emailVerified) : false;
-}
-async function canReadAuthor(db: D1Database, viewerUid: string, authorUid: string, isStaff: boolean): Promise<boolean> {
-  if (viewerUid === authorUid || isStaff) return true;
-  const profile = await db.prepare("SELECT photos_visibility,videos_visibility,info_visibility,discoverable,suspended FROM public_profiles WHERE uid=?").bind(authorUid).first<{
-    photos_visibility: string; videos_visibility: string; info_visibility: string; discoverable: number; suspended: number;
-  }>();
-  if (!profile || profile.suspended === 1) return false;
-  const isPrivate = profile.photos_visibility !== "EVERYONE" && profile.videos_visibility !== "EVERYONE" && profile.info_visibility !== "EVERYONE";
-  if (!isPrivate && profile.discoverable !== 0) return true;
-  const follower = Boolean(await db.prepare("SELECT 1 FROM follows WHERE follower_uid=? AND following_uid=?").bind(viewerUid, authorUid).first());
-  return d1PostVisibilityAllowed(isPrivate || profile.discoverable === 0 ? "FOLLOWERS_ONLY" : "EVERYONE", follower, isStaff);
-}
-async function canReadPost(db: D1Database, viewerUid: string, post: { author_uid: string; test_community_id?: string | null; visibility?: string }, isStaff: boolean): Promise<boolean> {
-  if (isStaff) return true;
-  if (await blocked(db, viewerUid, post.author_uid)) return false;
-  if (post.visibility && post.visibility !== "PUBLIC" && post.visibility !== "FOLLOWERS_ONLY") return false;
-  if (post.visibility === "FOLLOWERS_ONLY" && viewerUid !== post.author_uid) {
-    const follower = await db.prepare("SELECT 1 FROM follows WHERE follower_uid=? AND following_uid=?").bind(viewerUid,post.author_uid).first();
-    if (!follower) return false;
-  }
-  if (!await canReadAuthor(db, viewerUid, post.author_uid, isStaff)) return false;
-  if (post.test_community_id) {
-    const member = await db.prepare("SELECT 1 FROM test_community_members WHERE community_id=? AND user_uid=?").bind(post.test_community_id, viewerUid).first();
-    if (!member && !isStaff) return false;
-  }
-  return true;
-}
-function parseObject(value: unknown): Record<string, unknown> {
-  if (typeof value !== "string") return {};
-  try { const parsed = JSON.parse(value); return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {}; } catch { return {}; }
-}
-export async function sanitizeD1AuthorFields(
-  db: D1Database,
-  viewerUid: string,
-  authorUid: string,
-  payload: Record<string, unknown>,
-  isStaff: boolean
-): Promise<Record<string, unknown>> {
-  if (viewerUid === authorUid || isStaff) return payload;
-  const profile = await db.prepare("SELECT photos_visibility,info_visibility FROM public_profiles WHERE uid=?")
-    .bind(authorUid).first<{photos_visibility:string;info_visibility:string}>();
-  if (!profile) return { ...payload, authorPhoto: null, authorCountry: null, authorCity: null };
-  const [follower,friend,match] = await Promise.all([
-    db.prepare("SELECT 1 FROM follows WHERE follower_uid=? AND following_uid=?").bind(viewerUid,authorUid).first(),
-    db.prepare("SELECT 1 FROM friendships WHERE (user_a=? AND user_b=?) OR (user_a=? AND user_b=?)").bind(viewerUid,authorUid,authorUid,viewerUid).first(),
-    db.prepare("SELECT 1 FROM match_participants a JOIN match_participants b ON a.match_id=b.match_id JOIN matches m ON m.id=a.match_id WHERE a.user_uid=? AND b.user_uid=? AND m.conversation_type='MATCH' LIMIT 1").bind(viewerUid,authorUid).first(),
-  ]);
-  const canSeePhotos = profileVisibilityAllowed(profile.photos_visibility,Boolean(follower),Boolean(friend),Boolean(match),isStaff);
-  const canSeeInfo = profileVisibilityAllowed(profile.info_visibility,Boolean(follower),Boolean(friend),Boolean(match),isStaff);
+
+function mapReel(
+  row: Record<string, unknown>,
+  likedIds: Set<string>,
+  savedIds: Set<string>
+): Record<string, unknown> {
+  const id = String(row.id ?? "");
   return {
-    ...payload,
-    authorPhoto: canSeePhotos ? payload.authorPhoto ?? null : null,
-    authorCountry: canSeeInfo ? payload.authorCountry ?? null : null,
-    authorCity: canSeeInfo ? payload.authorCity ?? null : null,
+    id,
+    userId: String(row.user_id ?? ""),
+    authorName: String(row.author_name ?? ""),
+    authorUsername: String(row.author_username ?? ""),
+    authorPhotoUrl: String(row.author_photo_url ?? ""),
+    authorVerified: Boolean(row.author_verified),
+    caption: String(row.caption ?? ""),
+    videoUrl: String(row.video_url ?? ""),
+    videoStoragePath: String(row.video_storage_path ?? ""),
+    thumbnailUrl: String(row.thumbnail_url ?? ""),
+    durationMs: Number(row.duration_ms ?? 0),
+    likeCount: Number(row.like_count ?? 0),
+    commentCount: Number(row.comment_count ?? 0),
+    saveCount: Number(row.save_count ?? 0),
+    viewCount: Number(row.view_count ?? 0),
+    likedByMe: likedIds.has(id),
+    savedByMe: savedIds.has(id),
+    isSponsored: Boolean(row.is_sponsored),
+    sponsorName: String(row.sponsor_name ?? ""),
+    sponsorCtaLabel: String(row.sponsor_cta_label ?? ""),
+    sponsorCtaUrl: String(row.sponsor_cta_url ?? ""),
+    createdAtMs: Number(row.created_at_ms ?? 0),
+    updatedAtMs: Number(row.updated_at_ms ?? 0),
   };
 }
-export async function handleD1PostRequest(request: Request, env: Env, deps: PostDeps): Promise<Response> {
-  if (!env.DB) throw new HttpError(503, "D1_NOT_CONFIGURED", "D1 database binding DB is not available.");
-  const user = await authenticate(request, env, deps);
-  const db = env.DB;
+
+function mapComment(row: Record<string, unknown>, likedCommentIds: Set<string>): Record<string, unknown> {
+  const id = String(row.id ?? "");
+  return {
+    id,
+    targetType: String(row.target_type ?? "POST"),
+    targetId: String(row.target_id ?? ""),
+    userId: String(row.user_id ?? ""),
+    authorName: String(row.author_name ?? ""),
+    authorUsername: String(row.author_username ?? ""),
+    authorPhotoUrl: String(row.author_photo_url ?? ""),
+    authorVerified: Boolean(row.author_verified),
+    text: String(row.text ?? ""),
+    replyToCommentId: String(row.reply_to_comment_id ?? ""),
+    replyToAuthorName: String(row.reply_to_author_name ?? ""),
+    likeCount: Number(row.like_count ?? 0),
+    likedByMe: likedCommentIds.has(id),
+    createdAtMs: Number(row.created_at_ms ?? 0),
+  };
+}
+
+export async function handlePostsAndReelsRoutes(
+  request: Request,
+  env: Env,
+  user: VerifiedFirebaseUser,
+  path: string,
+  method: string,
+  nowMs: number
+): Promise<Response | null> {
+  const db = requireDb(env);
   const url = new URL(request.url);
-  const path = url.pathname;
-  const method = request.method.toUpperCase();
-  const isReelRoute = path === "/v1/reels" || path.startsWith("/v1/reels/");
-  const collectionPath = isReelRoute ? "/v1/reels" : "/v1/posts";
-  const isStaff = await staff(deps, user);
+  const isAdmin = isAdminEmail(user.email, env);
 
-  if (path === collectionPath && method === "POST") {
-    const body = await request.json().catch(() => null) as Record<string, unknown> | null;
-    if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "INVALID_BODY", "A post object is required.");
-    const authorRow = await db.prepare("SELECT payload FROM public_profiles WHERE uid=?").bind(user.uid).first<{payload: string}>();
-    if (!authorRow) throw new HttpError(409, "PROFILE_REQUIRED", "Complete your profile before posting.");
-    const author = parseObject(authorRow.payload);
-    if (author.suspended === true) throw new HttpError(403, "ACCOUNT_SUSPENDED", "This account cannot publish posts.");
-    const payload = safePostPayload(body, author);
-    if (isReelRoute && payload.mediaType !== "VIDEO") throw new HttpError(400, "INVALID_REEL_MEDIA", "A reel must contain video media.");
-    const mediaKeys = [
-      ...(typeof payload.mediaStoragePath === "string" ? [payload.mediaStoragePath] : []),
-      ...(Array.isArray(payload.mediaStoragePaths) ? payload.mediaStoragePaths as string[] : []),
-      ...(typeof payload.thumbnailStoragePath === "string" ? [payload.thumbnailStoragePath] : []),
-    ];
-    if (mediaKeys.some(key => !isD1PostMediaOwnedBy(user.uid, key) || (isReelRoute && !key.startsWith(`users/${user.uid}/reels/`)))) {
-      throw new HttpError(403, "MEDIA_NOT_OWNED", "Post media must belong to your own feed or reel storage folder.");
+  // 6. Feed Posts
+  if (path === "/api/v1/posts" && method === "GET") {
+    const limit = clampLimit(url.searchParams.get("limit"), 25, 100);
+    const offset = clampOffset(url.searchParams.get("offset"));
+    const authorUid = asCleanString(url.searchParams.get("userId"), 128);
+    const savedOnly = url.searchParams.get("savedOnly") === "true";
+    const blocked = await getBlockedUidSet(db, user.uid);
+
+    const likedRows = await db
+      .prepare(`SELECT target_id FROM content_likes WHERE target_type = 'POST' AND user_id = ?`)
+      .bind(user.uid)
+      .all<{ target_id: string }>();
+    const savedRows = await db
+      .prepare(`SELECT target_id FROM content_saves WHERE target_type = 'POST' AND user_id = ?`)
+      .bind(user.uid)
+      .all<{ target_id: string }>();
+    const likedIds = new Set(likedRows.results.map((r) => r.target_id));
+    const savedIds = new Set(savedRows.results.map((r) => r.target_id));
+
+    let rows;
+    if (savedOnly) {
+      rows = await db
+        .prepare(
+          `SELECT fp.* FROM feed_posts fp
+           INNER JOIN content_saves cs ON cs.target_type = 'POST' AND cs.target_id = fp.id AND cs.user_id = ?
+           ORDER BY cs.created_at_ms DESC LIMIT ? OFFSET ?`
+        )
+        .bind(user.uid, limit, offset)
+        .all<Record<string, unknown>>();
+    } else if (authorUid) {
+      rows = await db
+        .prepare(`SELECT * FROM feed_posts WHERE user_id = ? ORDER BY created_at_ms DESC LIMIT ? OFFSET ?`)
+        .bind(authorUid, limit, offset)
+        .all<Record<string, unknown>>();
+    } else {
+      rows = await db
+        .prepare(`SELECT * FROM feed_posts ORDER BY created_at_ms DESC LIMIT ? OFFSET ?`)
+        .bind(limit, offset)
+        .all<Record<string, unknown>>();
     }
-    for (const key of mediaKeys) {
-      if (!await env.KINDRED_PUBLIC.head(key)) throw new HttpError(400, "MEDIA_NOT_FOUND", "A referenced post media file was not found in your public R2 bucket.");
+
+    const posts = rows.results
+      .filter((r) => !blocked.has(String(r.user_id ?? "")))
+      .map((r) => mapFeedPost(r, likedIds, savedIds));
+
+    return jsonOk({
+      ok: true,
+      posts,
+      hasMore: rows.results.length >= limit,
+    });
+  }
+
+  if (path === "/api/v1/posts" && method === "POST") {
+    const body = await readJsonObject(request);
+    const postId = requireValidId(asCleanString(body.id, 128) || crypto.randomUUID(), "postId");
+    const mediaType = asCleanString(body.mediaType, 24) || "PHOTO";
+    const mediaUrl = validateSafeMediaUrlOrEmpty(body.mediaUrl, "mediaUrl");
+    const thumbnailUrl = validateSafeMediaUrlOrEmpty(body.thumbnailUrl, "thumbnailUrl");
+    const mediaStoragePath = validateR2StoragePathOwnedOrEmpty(body.mediaStoragePath, user.uid, "mediaStoragePath");
+    const mediaUrls = Array.isArray(body.mediaUrls)
+      ? body.mediaUrls.map((u, i) => validateSafeMediaUrlOrEmpty(u, `mediaUrls[${i}]`)).filter(Boolean)
+      : mediaUrl
+        ? [mediaUrl]
+        : [];
+    const mediaStoragePaths = Array.isArray(body.mediaStoragePaths)
+      ? body.mediaStoragePaths.map((p, i) => validateR2StoragePathOwnedOrEmpty(p, user.uid, `mediaStoragePaths[${i}]`)).filter(Boolean)
+      : mediaStoragePath
+        ? [mediaStoragePath]
+        : [];
+    const caption = asCleanString(body.caption, 2200);
+    if (!caption && mediaUrls.length === 0 && !mediaUrl) {
+      throw new HttpError(400, "EMPTY_POST", "Post must include media or a caption.");
     }
-    payload.userId = user.uid;
-    payload.authorId = user.uid;
-    payload.isTestAccount = author.isTestAccount === true;
-    payload.testCommunityId = typeof author.testCommunityId === "string" ? author.testCommunityId : "";
-    const id = crypto.randomUUID();
-    const now = iso(deps.nowMs);
-    const visibility = author.photosVisibility !== "EVERYONE" && author.videosVisibility !== "EVERYONE" && author.infoVisibility !== "EVERYONE" ? "FOLLOWERS_ONLY" : "PUBLIC";
-    const testCommunityId = typeof author.testCommunityId === "string" ? author.testCommunityId : null;
-    await db.prepare("INSERT INTO posts(id,author_uid,media_type,visibility,test_community_id,created_at,updated_at,payload) VALUES(?,?,?,?,?,?,?,?)")
-      .bind(id, user.uid, payload.mediaType, visibility, testCommunityId, now, now, JSON.stringify(payload)).run();
-    return json({ ok: true, id, [isReelRoute ? "reel" : "post"]: { id, ...payload, createdAt: now } }, 201);
+
+    const profileRow = await db
+      .prepare(`SELECT display_name, username, profile_photos_json, is_verified FROM profiles WHERE user_id = ? LIMIT 1`)
+      .bind(user.uid)
+      .first<Record<string, unknown>>();
+    const authorPhotos = profileRow ? parseJsonStringArray(profileRow.profile_photos_json) : [];
+    const authorName = asCleanString(body.authorName, 80) || String(profileRow?.display_name ?? "") || "Kindred Member";
+    const authorUsername = asCleanString(body.authorUsername, 40) || String(profileRow?.username ?? "");
+    const authorPhotoUrl = validateSafeMediaUrlOrEmpty(body.authorPhotoUrl, "authorPhotoUrl") || authorPhotos[0] || "";
+    const authorVerified = profileRow ? Number(profileRow.is_verified ?? 0) : 0;
+
+    await db
+      .prepare(
+        `INSERT INTO feed_posts (
+          id, post_id, user_id, author_name, author_username, author_photo_url, author_verified,
+          caption, media_type, media_url, thumbnail_url, media_urls_json,
+          media_storage_path, media_storage_paths_json, duration_ms,
+          like_count, comment_count, save_count, created_at_ms, updated_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?)`
+      )
+      .bind(
+        postId,
+        postId,
+        user.uid,
+        authorName,
+        authorUsername,
+        authorPhotoUrl,
+        authorVerified,
+        caption,
+        mediaType,
+        mediaUrl || mediaUrls[0] || "",
+        thumbnailUrl,
+        JSON.stringify(mediaUrls),
+        mediaStoragePath || mediaStoragePaths[0] || "",
+        JSON.stringify(mediaStoragePaths),
+        Math.max(0, asOptionalInt(body.durationMs, 0)),
+        nowMs,
+        nowMs
+      )
+      .run();
+
+    const inserted = await db.prepare(`SELECT * FROM feed_posts WHERE id = ? LIMIT 1`).bind(postId).first<Record<string, unknown>>();
+    return jsonOk({
+      ok: true,
+      post: inserted ? mapFeedPost(inserted, new Set(), new Set()) : null,
+    }, 201);
   }
 
-  if (path === collectionPath && method === "GET") {
-    const rawLimit = Number(url.searchParams.get("limit") ?? 20);
-    const limit = Math.max(1, Math.min(50, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 20));
-    const authorUid = url.searchParams.get("authorUid")?.trim() || null;
-    if (authorUid && authorUid.length > 128) throw new HttpError(400, "INVALID_AUTHOR", "Invalid author identifier.");
-    const cursor = parseD1PostCursor(url.searchParams.get("before"));
-    const cursorAt = cursor.createdAt;
-    const cursorId = cursor.id;
-    const authorFilter = authorUid ? "author_uid=? AND " : "";
-    const rows = await db.prepare(
-      `SELECT id,author_uid,test_community_id,visibility,created_at,payload FROM posts WHERE ${isReelRoute ? "media_type='VIDEO' AND " : ""}${authorFilter}(? IS NULL OR created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC,id DESC LIMIT ?`
-    ).bind(...(authorUid ? [authorUid] : []), cursorAt, cursorAt, cursorAt, cursorId, limit + 1).all<{id:string;author_uid:string;test_community_id:string|null;visibility:string;created_at:string;payload:string}>();
-    const posts = [];
-    for (const row of rows.results.slice(0, limit)) {
-      if (!await canReadPost(db, user.uid, row, isStaff)) continue;
-      const liked = await db.prepare("SELECT 1 FROM post_likes WHERE post_id=? AND user_uid=?").bind(row.id, user.uid).first();
-      const saved = await db.prepare("SELECT 1 FROM post_saves WHERE post_id=? AND user_uid=?").bind(row.id, user.uid).first();
-      const count = await db.prepare("SELECT COUNT(*) AS count FROM post_likes WHERE post_id=?").bind(row.id).first<{count:number}>();
-      const payload = await sanitizeD1AuthorFields(db,user.uid,row.author_uid,parseObject(row.payload),isStaff);
-      posts.push({ id: row.id, ...payload, likedByMe: Boolean(liked), savedByMe: Boolean(saved), likesCount: Number(count?.count ?? 0), createdAt: row.created_at });
+  // Feed post actions: /api/v1/posts/:id, /like, /save, /comments
+  if (path.startsWith("/api/v1/posts/")) {
+    const rest = path.slice("/api/v1/posts/".length);
+    const parts = rest.split("/");
+    const postId = requireValidId(decodeURIComponent(parts[0] ?? ""), "postId");
+    const sub = parts[1] ?? "";
+
+    if (!sub && method === "DELETE") {
+      const existing = await db.prepare(`SELECT user_id FROM feed_posts WHERE id = ? LIMIT 1`).bind(postId).first<{ user_id: string }>();
+      if (!existing) throw new HttpError(404, "NOT_FOUND", "Post not found.");
+      if (existing.user_id !== user.uid && !isAdmin) {
+        throw new HttpError(403, "FORBIDDEN", "Only the post author or a moderator can delete this post.");
+      }
+      await db.batch([
+        db.prepare(`DELETE FROM feed_posts WHERE id = ?`).bind(postId),
+        db.prepare(`DELETE FROM content_likes WHERE target_type = 'POST' AND target_id = ?`).bind(postId),
+        db.prepare(`DELETE FROM content_saves WHERE target_type = 'POST' AND target_id = ?`).bind(postId),
+        db.prepare(`DELETE FROM comments WHERE target_type = 'POST' AND target_id = ?`).bind(postId),
+      ]);
+      return jsonOk({ ok: true, deleted: true, postId });
     }
-    return json({ ok: true, [isReelRoute ? "reels" : "posts"]: posts, nextCursor: rows.results.length > limit && rows.results[limit - 1] ? `${rows.results[limit - 1].created_at}|${rows.results[limit - 1].id}` : null });
-  }
 
-  const match = path.match(/^\/v1\/(posts|reels)\/([^/]+)(?:\/(like|save|comments)(?:\/([^/]+)(?:\/(like))?)?)?$/);
-  if (!match) throw new HttpError(404, "NOT_FOUND", "Post route not found.");
-  const postId = decodeURIComponent(match[2]);
-  if (!postId || postId.length > 128) throw new HttpError(400, "INVALID_POST_ID", "Invalid post identifier.");
-  const action = match[3] ?? "";
-  const commentId = match[4] ? decodeURIComponent(match[4]) : "";
-  const nestedAction = match[5] ?? "";
-  const post = await db.prepare("SELECT id,author_uid,test_community_id,visibility,created_at,payload FROM posts WHERE id=?").bind(postId)
-    .first<{id:string;author_uid:string;test_community_id:string|null;visibility:string;created_at:string;payload:string}>();
-  if (!post) throw new HttpError(404, "NOT_FOUND", "Post not found.");
-  if (!await canReadPost(db, user.uid, post, isStaff)) throw new HttpError(404, "NOT_FOUND", "Post not found.");
-
-  if (!action && method === "GET") {
-    const liked = await db.prepare("SELECT 1 FROM post_likes WHERE post_id=? AND user_uid=?").bind(postId,user.uid).first();
-    const saved = await db.prepare("SELECT 1 FROM post_saves WHERE post_id=? AND user_uid=?").bind(postId,user.uid).first();
-    const count = await db.prepare("SELECT COUNT(*) AS count FROM post_likes WHERE post_id=?").bind(postId).first<{count:number}>();
-    const payload = await sanitizeD1AuthorFields(db,user.uid,post.author_uid,parseObject(post.payload),isStaff);
-    return json({ ok: true, [isReelRoute ? "reel" : "post"]: { id: post.id, ...payload, likedByMe: Boolean(liked), savedByMe: Boolean(saved), likesCount: Number(count?.count ?? 0), createdAt: post.created_at } });
-  }
-
-  if (!action && method === "DELETE") {
-    if (post.author_uid !== user.uid && !isStaff) throw new HttpError(403, "FORBIDDEN", "Only the post owner or authorised staff can remove this post.");
-    await db.prepare("DELETE FROM posts WHERE id=?").bind(postId).run();
-    if (post.author_uid !== user.uid && isStaff) {
-      const now = iso(deps.nowMs);
-      await db.prepare("INSERT INTO admin_activity_log(id,actor_uid,target_uid,created_at,payload) VALUES(?,?,?,?,?)")
-        .bind(crypto.randomUUID(), user.uid, post.author_uid, now, JSON.stringify({ action: isReelRoute ? "DELETE_REEL" : "DELETE_POST", contentId: postId, contentType: isReelRoute ? "REEL" : "POST" })).run();
-      await db.prepare("INSERT INTO moderation_notices(id,target_uid,moderator_uid,is_read,created_at,payload) VALUES(?,?,?,?,?,?)")
-        .bind(crypto.randomUUID(), post.author_uid, user.uid, 0, now, JSON.stringify({ contentType: isReelRoute ? "REEL" : "POST", contentId: postId, reason: "Removed by moderation" })).run();
+    if (sub === "like" && method === "POST") {
+      const likeId = `POST_${postId}_${user.uid}`;
+      const existing = await db.prepare(`SELECT 1 AS ok FROM content_likes WHERE id = ? LIMIT 1`).bind(likeId).first();
+      if (existing) {
+        await db.batch([
+          db.prepare(`DELETE FROM content_likes WHERE id = ?`).bind(likeId),
+          db.prepare(`UPDATE feed_posts SET like_count = MAX(0, like_count - 1) WHERE id = ?`).bind(postId),
+        ]);
+        return jsonOk({ ok: true, liked: false, postId });
+      }
+      await db.batch([
+        db
+          .prepare(`INSERT INTO content_likes (id, target_type, target_id, user_id, created_at_ms) VALUES (?, 'POST', ?, ?, ?)`)
+          .bind(likeId, postId, user.uid, nowMs),
+        db.prepare(`UPDATE feed_posts SET like_count = like_count + 1 WHERE id = ?`).bind(postId),
+      ]);
+      return jsonOk({ ok: true, liked: true, postId });
     }
-    return json({ ok: true, deleted: true });
+
+    if (sub === "save" && method === "POST") {
+      const saveId = `POST_${postId}_${user.uid}`;
+      const existing = await db.prepare(`SELECT 1 AS ok FROM content_saves WHERE id = ? LIMIT 1`).bind(saveId).first();
+      if (existing) {
+        await db.batch([
+          db.prepare(`DELETE FROM content_saves WHERE id = ?`).bind(saveId),
+          db.prepare(`UPDATE feed_posts SET save_count = MAX(0, save_count - 1) WHERE id = ?`).bind(postId),
+        ]);
+        return jsonOk({ ok: true, saved: false, postId });
+      }
+      await db.batch([
+        db
+          .prepare(`INSERT INTO content_saves (id, target_type, target_id, user_id, created_at_ms) VALUES (?, 'POST', ?, ?, ?)`)
+          .bind(saveId, postId, user.uid, nowMs),
+        db.prepare(`UPDATE feed_posts SET save_count = save_count + 1 WHERE id = ?`).bind(postId),
+      ]);
+      return jsonOk({ ok: true, saved: true, postId });
+    }
+
+    if (sub === "comments") {
+      if (method === "GET") {
+        const rows = await db
+          .prepare(`SELECT * FROM comments WHERE target_type = 'POST' AND target_id = ? ORDER BY created_at_ms ASC LIMIT 200`)
+          .bind(postId)
+          .all<Record<string, unknown>>();
+        const likedRows = await db
+          .prepare(`SELECT comment_id FROM comment_likes WHERE user_id = ?`)
+          .bind(user.uid)
+          .all<{ comment_id: string }>();
+        const likedIds = new Set(likedRows.results.map((r) => r.comment_id));
+        return jsonOk({ ok: true, comments: rows.results.map((r) => mapComment(r, likedIds)) });
+      }
+
+      if (method === "POST") {
+        const body = await readJsonObject(request);
+        const text = asCleanString(body.text, 1000);
+        if (!text) throw new HttpError(400, "EMPTY_COMMENT", "Comment text cannot be empty.");
+        const commentId = requireValidId(asCleanString(body.id, 128) || `cmt_${crypto.randomUUID()}`, "commentId");
+        const profileRow = await db
+          .prepare(`SELECT display_name, username, profile_photos_json, is_verified FROM profiles WHERE user_id = ? LIMIT 1`)
+          .bind(user.uid)
+          .first<Record<string, unknown>>();
+        const photos = profileRow ? parseJsonStringArray(profileRow.profile_photos_json) : [];
+        await db.batch([
+          db
+            .prepare(
+              `INSERT INTO comments (
+                id, target_type, target_id, user_id, author_name, author_username, author_photo_url,
+                author_verified, text, reply_to_comment_id, reply_to_author_name, like_count, created_at_ms
+              ) VALUES (?, 'POST', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+            )
+            .bind(
+              commentId,
+              postId,
+              user.uid,
+              asCleanString(body.authorName, 80) || String(profileRow?.display_name ?? "") || "Kindred Member",
+              String(profileRow?.username ?? ""),
+              photos[0] || "",
+              Number(profileRow?.is_verified ?? 0),
+              text,
+              asCleanString(body.replyToCommentId, 128),
+              asCleanString(body.replyToAuthorName, 80),
+              nowMs
+            ),
+          db.prepare(`UPDATE feed_posts SET comment_count = comment_count + 1 WHERE id = ?`).bind(postId),
+        ]);
+        const inserted = await db.prepare(`SELECT * FROM comments WHERE id = ? LIMIT 1`).bind(commentId).first<Record<string, unknown>>();
+        return jsonOk({ ok: true, comment: inserted ? mapComment(inserted, new Set()) : null }, 201);
+      }
+
+      if (method === "DELETE" && parts[2]) {
+        const commentId = requireValidId(decodeURIComponent(parts[2]), "commentId");
+        const cRow = await db
+          .prepare(`SELECT user_id FROM comments WHERE id = ? AND target_type = 'POST' AND target_id = ? LIMIT 1`)
+          .bind(commentId, postId)
+          .first<{ user_id: string }>();
+        if (!cRow) throw new HttpError(404, "NOT_FOUND", "Comment not found.");
+        if (cRow.user_id !== user.uid && !isAdmin) {
+          throw new HttpError(403, "FORBIDDEN", "Only the comment author or a moderator can delete this comment.");
+        }
+        await db.batch([
+          db.prepare(`DELETE FROM comments WHERE id = ?`).bind(commentId),
+          db.prepare(`DELETE FROM comment_likes WHERE comment_id = ?`).bind(commentId),
+          db.prepare(`UPDATE feed_posts SET comment_count = MAX(0, comment_count - 1) WHERE id = ?`).bind(postId),
+        ]);
+        return jsonOk({ ok: true, deleted: true, commentId });
+      }
+    }
   }
 
-  if (action === "save" && method === "PUT") {
-    const body = await request.json().catch(() => null) as { saved?: unknown } | null;
-    if (!body || typeof body.saved !== "boolean") throw new HttpError(400, "INVALID_BODY", "A boolean saved value is required.");
-    if (body.saved) await db.prepare("INSERT OR IGNORE INTO post_saves(post_id,user_uid,created_at) VALUES(?,?,?)").bind(postId,user.uid,iso(deps.nowMs)).run();
-    else await db.prepare("DELETE FROM post_saves WHERE post_id=? AND user_uid=?").bind(postId,user.uid).run();
-    return json({ ok: true, saved: body.saved });
+  // 7. Video Reels
+  if (path === "/api/v1/reels" && method === "GET") {
+    const limit = clampLimit(url.searchParams.get("limit"), 25, 100);
+    const offset = clampOffset(url.searchParams.get("offset"));
+    const authorUid = asCleanString(url.searchParams.get("userId"), 128);
+    const savedOnly = url.searchParams.get("savedOnly") === "true";
+    const blocked = await getBlockedUidSet(db, user.uid);
+
+    const likedRows = await db
+      .prepare(`SELECT target_id FROM content_likes WHERE target_type = 'REEL' AND user_id = ?`)
+      .bind(user.uid)
+      .all<{ target_id: string }>();
+    const savedRows = await db
+      .prepare(`SELECT target_id FROM content_saves WHERE target_type = 'REEL' AND user_id = ?`)
+      .bind(user.uid)
+      .all<{ target_id: string }>();
+    const likedIds = new Set(likedRows.results.map((r) => r.target_id));
+    const savedIds = new Set(savedRows.results.map((r) => r.target_id));
+
+    let rows;
+    if (savedOnly) {
+      rows = await db
+        .prepare(
+          `SELECT vr.* FROM video_reels vr
+           INNER JOIN content_saves cs ON cs.target_type = 'REEL' AND cs.target_id = vr.id AND cs.user_id = ?
+           ORDER BY cs.created_at_ms DESC LIMIT ? OFFSET ?`
+        )
+        .bind(user.uid, limit, offset)
+        .all<Record<string, unknown>>();
+    } else if (authorUid) {
+      rows = await db
+        .prepare(`SELECT * FROM video_reels WHERE user_id = ? ORDER BY created_at_ms DESC LIMIT ? OFFSET ?`)
+        .bind(authorUid, limit, offset)
+        .all<Record<string, unknown>>();
+    } else {
+      rows = await db
+        .prepare(`SELECT * FROM video_reels ORDER BY created_at_ms DESC LIMIT ? OFFSET ?`)
+        .bind(limit, offset)
+        .all<Record<string, unknown>>();
+    }
+
+    const reels = rows.results
+      .filter((r) => !blocked.has(String(r.user_id ?? "")))
+      .map((r) => mapReel(r, likedIds, savedIds));
+
+    return jsonOk({ ok: true, reels, hasMore: rows.results.length >= limit });
   }
 
-  if (action === "like" && method === "PUT") {
-    const body = await request.json().catch(() => null) as { liked?: unknown } | null;
-    if (!body || typeof body.liked !== "boolean") throw new HttpError(400, "INVALID_BODY", "A boolean liked value is required.");
-    if (body.liked) await db.prepare("INSERT OR IGNORE INTO post_likes(post_id,user_uid,created_at) VALUES(?,?,?)").bind(postId,user.uid,iso(deps.nowMs)).run();
-    else await db.prepare("DELETE FROM post_likes WHERE post_id=? AND user_uid=?").bind(postId,user.uid).run();
-    const count = await db.prepare("SELECT COUNT(*) AS count FROM post_likes WHERE post_id=?").bind(postId).first<{count:number}>();
-    return json({ ok: true, liked: body.liked, likesCount: Number(count?.count ?? 0) });
+  if (path === "/api/v1/reels" && method === "POST") {
+    const body = await readJsonObject(request);
+    const reelId = requireValidId(asCleanString(body.id, 128) || `reel_${crypto.randomUUID()}`, "reelId");
+    const videoUrl = validateSafeMediaUrlOrEmpty(body.videoUrl, "videoUrl");
+    const videoStoragePath = validateR2StoragePathOwnedOrEmpty(body.videoStoragePath, user.uid, "videoStoragePath");
+    if (!videoUrl && !videoStoragePath) {
+      throw new HttpError(400, "MISSING_VIDEO", "Reel requires an R2 videoUrl or videoStoragePath.");
+    }
+    const thumbnailUrl = validateSafeMediaUrlOrEmpty(body.thumbnailUrl, "thumbnailUrl");
+    const profileRow = await db
+      .prepare(`SELECT display_name, username, profile_photos_json, is_verified FROM profiles WHERE user_id = ? LIMIT 1`)
+      .bind(user.uid)
+      .first<Record<string, unknown>>();
+    const photos = profileRow ? parseJsonStringArray(profileRow.profile_photos_json) : [];
+    await db
+      .prepare(
+        `INSERT INTO video_reels (
+          id, user_id, author_name, author_username, author_photo_url, author_verified,
+          caption, video_url, video_storage_path, thumbnail_url, duration_ms,
+          like_count, comment_count, save_count, view_count,
+          is_sponsored, sponsor_name, sponsor_cta_label, sponsor_cta_url,
+          created_at_ms, updated_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        reelId,
+        user.uid,
+        asCleanString(body.authorName, 80) || String(profileRow?.display_name ?? "") || "Kindred Member",
+        String(profileRow?.username ?? ""),
+        photos[0] || "",
+        Number(profileRow?.is_verified ?? 0),
+        asCleanString(body.caption, 2200),
+        videoUrl,
+        videoStoragePath,
+        thumbnailUrl,
+        Math.max(0, asOptionalInt(body.durationMs, 0)),
+        asBoolInt(body.isSponsored, false),
+        asCleanString(body.sponsorName, 80),
+        asCleanString(body.sponsorCtaLabel, 40),
+        asCleanString(body.sponsorCtaUrl, 500),
+        nowMs,
+        nowMs
+      )
+      .run();
+    const inserted = await db.prepare(`SELECT * FROM video_reels WHERE id = ? LIMIT 1`).bind(reelId).first<Record<string, unknown>>();
+    return jsonOk({ ok: true, reel: inserted ? mapReel(inserted, new Set(), new Set()) : null }, 201);
   }
 
-  if (action === "comments" && commentId && nestedAction === "like" && method === "PUT") {
-    const body = await request.json().catch(() => null) as { liked?: unknown } | null;
-    if (!body || typeof body.liked !== "boolean") throw new HttpError(400, "INVALID_BODY", "A boolean liked value is required.");
-    const comment = await db.prepare("SELECT author_uid FROM comments WHERE id=? AND post_id=?").bind(commentId,postId).first<{author_uid:string}>();
-    if (!comment) throw new HttpError(404, "COMMENT_NOT_FOUND", "Comment not found.");
-    if (await blocked(db,user.uid,comment.author_uid)) throw new HttpError(404, "COMMENT_NOT_FOUND", "Comment not found.");
-    if (body.liked) await db.prepare("INSERT OR IGNORE INTO comment_likes(comment_id,user_uid,created_at) VALUES(?,?,?)").bind(commentId,user.uid,iso(deps.nowMs)).run();
-    else await db.prepare("DELETE FROM comment_likes WHERE comment_id=? AND user_uid=?").bind(commentId,user.uid).run();
-    return json({ ok: true, liked: body.liked });
+  if (path.startsWith("/api/v1/reels/")) {
+    const rest = path.slice("/api/v1/reels/".length);
+    const parts = rest.split("/");
+    const reelId = requireValidId(decodeURIComponent(parts[0] ?? ""), "reelId");
+    const sub = parts[1] ?? "";
+
+    if (!sub && method === "DELETE") {
+      const existing = await db.prepare(`SELECT user_id FROM video_reels WHERE id = ? LIMIT 1`).bind(reelId).first<{ user_id: string }>();
+      if (!existing) throw new HttpError(404, "NOT_FOUND", "Reel not found.");
+      if (existing.user_id !== user.uid && !isAdmin) {
+        throw new HttpError(403, "FORBIDDEN", "Only the reel author or a moderator can delete this reel.");
+      }
+      await db.batch([
+        db.prepare(`DELETE FROM video_reels WHERE id = ?`).bind(reelId),
+        db.prepare(`DELETE FROM content_likes WHERE target_type = 'REEL' AND target_id = ?`).bind(reelId),
+        db.prepare(`DELETE FROM content_saves WHERE target_type = 'REEL' AND target_id = ?`).bind(reelId),
+        db.prepare(`DELETE FROM comments WHERE target_type = 'REEL' AND target_id = ?`).bind(reelId),
+      ]);
+      return jsonOk({ ok: true, deleted: true, reelId });
+    }
+
+    if (sub === "like" && method === "POST") {
+      const likeId = `REEL_${reelId}_${user.uid}`;
+      const existing = await db.prepare(`SELECT 1 AS ok FROM content_likes WHERE id = ? LIMIT 1`).bind(likeId).first();
+      if (existing) {
+        await db.batch([
+          db.prepare(`DELETE FROM content_likes WHERE id = ?`).bind(likeId),
+          db.prepare(`UPDATE video_reels SET like_count = MAX(0, like_count - 1) WHERE id = ?`).bind(reelId),
+        ]);
+        return jsonOk({ ok: true, liked: false, reelId });
+      }
+      await db.batch([
+        db
+          .prepare(`INSERT INTO content_likes (id, target_type, target_id, user_id, created_at_ms) VALUES (?, 'REEL', ?, ?, ?)`)
+          .bind(likeId, reelId, user.uid, nowMs),
+        db.prepare(`UPDATE video_reels SET like_count = like_count + 1 WHERE id = ?`).bind(reelId),
+      ]);
+      return jsonOk({ ok: true, liked: true, reelId });
+    }
+
+    if (sub === "save" && method === "POST") {
+      const saveId = `REEL_${reelId}_${user.uid}`;
+      const existing = await db.prepare(`SELECT 1 AS ok FROM content_saves WHERE id = ? LIMIT 1`).bind(saveId).first();
+      if (existing) {
+        await db.batch([
+          db.prepare(`DELETE FROM content_saves WHERE id = ?`).bind(saveId),
+          db.prepare(`UPDATE video_reels SET save_count = MAX(0, save_count - 1) WHERE id = ?`).bind(reelId),
+        ]);
+        return jsonOk({ ok: true, saved: false, reelId });
+      }
+      await db.batch([
+        db
+          .prepare(`INSERT INTO content_saves (id, target_type, target_id, user_id, created_at_ms) VALUES (?, 'REEL', ?, ?, ?)`)
+          .bind(saveId, reelId, user.uid, nowMs),
+        db.prepare(`UPDATE video_reels SET save_count = save_count + 1 WHERE id = ?`).bind(reelId),
+      ]);
+      return jsonOk({ ok: true, saved: true, reelId });
+    }
+
+    if (sub === "comments") {
+      if (method === "GET") {
+        const rows = await db
+          .prepare(`SELECT * FROM comments WHERE target_type = 'REEL' AND target_id = ? ORDER BY created_at_ms ASC LIMIT 200`)
+          .bind(reelId)
+          .all<Record<string, unknown>>();
+        const likedRows = await db
+          .prepare(`SELECT comment_id FROM comment_likes WHERE user_id = ?`)
+          .bind(user.uid)
+          .all<{ comment_id: string }>();
+        const likedIds = new Set(likedRows.results.map((r) => r.comment_id));
+        return jsonOk({ ok: true, comments: rows.results.map((r) => mapComment(r, likedIds)) });
+      }
+      if (method === "POST") {
+        const body = await readJsonObject(request);
+        const text = asCleanString(body.text, 1000);
+        if (!text) throw new HttpError(400, "EMPTY_COMMENT", "Comment text cannot be empty.");
+        const commentId = requireValidId(asCleanString(body.id, 128) || `rcmt_${crypto.randomUUID()}`, "commentId");
+        const profileRow = await db
+          .prepare(`SELECT display_name, username, profile_photos_json, is_verified FROM profiles WHERE user_id = ? LIMIT 1`)
+          .bind(user.uid)
+          .first<Record<string, unknown>>();
+        const photos = profileRow ? parseJsonStringArray(profileRow.profile_photos_json) : [];
+        await db.batch([
+          db
+            .prepare(
+              `INSERT INTO comments (
+                id, target_type, target_id, user_id, author_name, author_username, author_photo_url,
+                author_verified, text, reply_to_comment_id, reply_to_author_name, like_count, created_at_ms
+              ) VALUES (?, 'REEL', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+            )
+            .bind(
+              commentId,
+              reelId,
+              user.uid,
+              asCleanString(body.authorName, 80) || String(profileRow?.display_name ?? "") || "Kindred Member",
+              String(profileRow?.username ?? ""),
+              photos[0] || "",
+              Number(profileRow?.is_verified ?? 0),
+              text,
+              asCleanString(body.replyToCommentId, 128),
+              asCleanString(body.replyToAuthorName, 80),
+              nowMs
+            ),
+          db.prepare(`UPDATE video_reels SET comment_count = comment_count + 1 WHERE id = ?`).bind(reelId),
+        ]);
+        const inserted = await db.prepare(`SELECT * FROM comments WHERE id = ? LIMIT 1`).bind(commentId).first<Record<string, unknown>>();
+        return jsonOk({ ok: true, comment: inserted ? mapComment(inserted, new Set()) : null }, 201);
+      }
+      if (method === "DELETE" && parts[2]) {
+        const commentId = requireValidId(decodeURIComponent(parts[2]), "commentId");
+        const cRow = await db
+          .prepare(`SELECT user_id FROM comments WHERE id = ? AND target_type = 'REEL' AND target_id = ? LIMIT 1`)
+          .bind(commentId, reelId)
+          .first<{ user_id: string }>();
+        if (!cRow) throw new HttpError(404, "NOT_FOUND", "Comment not found.");
+        if (cRow.user_id !== user.uid && !isAdmin) {
+          throw new HttpError(403, "FORBIDDEN", "Only the comment author or a moderator can delete this comment.");
+        }
+        await db.batch([
+          db.prepare(`DELETE FROM comments WHERE id = ?`).bind(commentId),
+          db.prepare(`DELETE FROM comment_likes WHERE comment_id = ?`).bind(commentId),
+          db.prepare(`UPDATE video_reels SET comment_count = MAX(0, comment_count - 1) WHERE id = ?`).bind(reelId),
+        ]);
+        return jsonOk({ ok: true, deleted: true, commentId });
+      }
+    }
   }
 
-  if (action === "comments" && commentId && !nestedAction && method === "DELETE") {
-    const comment = await db.prepare("SELECT author_uid FROM comments WHERE id=? AND post_id=?").bind(commentId,postId).first<{author_uid:string}>();
-    if (!comment) throw new HttpError(404, "COMMENT_NOT_FOUND", "Comment not found.");
-    if (comment.author_uid !== user.uid && !isStaff) throw new HttpError(403, "FORBIDDEN", "Only the comment owner or authorised staff can remove this comment.");
-    const now = iso(deps.nowMs);
+  // Comment like toggle: POST /api/v1/comments/:commentId/like
+  if (path.startsWith("/api/v1/comments/") && path.endsWith("/like") && method === "POST") {
+    const commentId = requireValidId(decodeURIComponent(path.slice("/api/v1/comments/".length, -"/like".length)), "commentId");
+    const likeId = `${commentId}_${user.uid}`;
+    const existing = await db.prepare(`SELECT 1 AS ok FROM comment_likes WHERE id = ? LIMIT 1`).bind(likeId).first();
+    if (existing) {
+      await db.batch([
+        db.prepare(`DELETE FROM comment_likes WHERE id = ?`).bind(likeId),
+        db.prepare(`UPDATE comments SET like_count = MAX(0, like_count - 1) WHERE id = ?`).bind(commentId),
+      ]);
+      return jsonOk({ ok: true, liked: false, commentId });
+    }
     await db.batch([
-      db.prepare("DELETE FROM comments WHERE id=? AND post_id=?").bind(commentId,postId),
-      db.prepare("UPDATE posts SET updated_at=?,payload=json_set(payload,'$.commentCount',MAX(0,COALESCE(json_extract(payload,'$.commentCount'),0)-1)) WHERE id=?").bind(now,postId),
-      ...(isStaff && comment.author_uid !== user.uid ? [
-        db.prepare("INSERT INTO admin_activity_log(id,actor_uid,target_uid,created_at,payload) VALUES(?,?,?,?,?)")
-          .bind(crypto.randomUUID(), user.uid, comment.author_uid, now, JSON.stringify({ action: "DELETE_COMMENT", contentId: commentId, parentContentId: postId, contentType: "COMMENT" })),
-        db.prepare("INSERT INTO moderation_notices(id,target_uid,moderator_uid,is_read,created_at,payload) VALUES(?,?,?,?,?,?)")
-          .bind(crypto.randomUUID(), comment.author_uid, user.uid, 0, now, JSON.stringify({ contentType: "COMMENT", contentId: commentId, parentContentId: postId, reason: "Removed by moderation" })),
-      ] : []),
+      db.prepare(`INSERT INTO comment_likes (id, comment_id, user_id, created_at_ms) VALUES (?, ?, ?, ?)`).bind(likeId, commentId, user.uid, nowMs),
+      db.prepare(`UPDATE comments SET like_count = like_count + 1 WHERE id = ?`).bind(commentId),
     ]);
-    return json({ ok: true, deleted: true });
+    return jsonOk({ ok: true, liked: true, commentId });
   }
 
-  if (action === "comments" && method === "GET") {
-    const rows = await db.prepare("SELECT id,author_uid,created_at,payload FROM comments WHERE post_id=? ORDER BY created_at ASC LIMIT 100").bind(postId)
-      .all<{id:string;author_uid:string;created_at:string;payload:string}>();
-    const comments = [];
-    for (const row of rows.results) {
-      if (await blocked(db, user.uid, row.author_uid)) continue;
-      const liked = await db.prepare("SELECT 1 FROM comment_likes WHERE comment_id=? AND user_uid=?").bind(row.id,user.uid).first();
-      const likeCount = await db.prepare("SELECT COUNT(*) AS count FROM comment_likes WHERE comment_id=?").bind(row.id).first<{count:number}>();
-      const payload = await sanitizeD1AuthorFields(db,user.uid,row.author_uid,parseObject(row.payload),isStaff);
-      comments.push({ id: row.id, ...payload, likedByMe: Boolean(liked), likesCount: Number(likeCount?.count ?? 0), createdAt: row.created_at });
+  // Profile showcase videos: GET/POST/DELETE /api/v1/profile-videos
+  if (path === "/api/v1/profile-videos" && method === "GET") {
+    const targetUid = requireValidId(asCleanString(url.searchParams.get("userId"), 128) || user.uid, "userId");
+    const rows = await db
+      .prepare(`SELECT * FROM profile_videos WHERE user_id = ? ORDER BY created_at_ms DESC LIMIT 50`)
+      .bind(targetUid)
+      .all<Record<string, unknown>>();
+    return jsonOk({
+      ok: true,
+      videos: rows.results.map((r) => ({
+        id: String(r.id ?? ""),
+        userId: String(r.user_id ?? ""),
+        caption: String(r.caption ?? ""),
+        mediaDataUrl: String(r.video_url ?? ""),
+        mediaStoragePath: String(r.video_storage_path ?? ""),
+        thumbnailDataUrl: String(r.thumbnail_url ?? ""),
+        durationMs: Number(r.duration_ms ?? 0),
+        createdAtMs: Number(r.created_at_ms ?? 0),
+      })),
+    });
+  }
+
+  if (path === "/api/v1/profile-videos" && method === "POST") {
+    const body = await readJsonObject(request);
+    const id = requireValidId(asCleanString(body.id, 128) || `pvid_${crypto.randomUUID()}`, "videoId");
+    const videoUrl = validateSafeMediaUrlOrEmpty(body.mediaDataUrl ?? body.videoUrl, "videoUrl");
+    const videoStoragePath = validateR2StoragePathOwnedOrEmpty(body.mediaStoragePath ?? body.videoStoragePath, user.uid, "videoStoragePath");
+    const thumbnailUrl = validateSafeMediaUrlOrEmpty(body.thumbnailDataUrl ?? body.thumbnailUrl, "thumbnailUrl");
+    if (!videoUrl && !videoStoragePath) {
+      throw new HttpError(400, "MISSING_VIDEO", "Profile video requires R2 media.");
     }
-    return json({ ok: true, comments });
+    await db
+      .prepare(
+        `INSERT INTO profile_videos (id, user_id, caption, video_url, video_storage_path, thumbnail_url, duration_ms, created_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(id, user.uid, asCleanString(body.caption, 400), videoUrl, videoStoragePath, thumbnailUrl, Math.max(0, asOptionalInt(body.durationMs, 0)), nowMs)
+      .run();
+    return jsonOk({ ok: true, id }, 201);
   }
 
-  if (action === "comments" && method === "POST") {
-    const body = await request.json().catch(() => null) as Record<string, unknown> | null;
-    const text = typeof body?.text === "string" ? body.text.trim() : "";
-    if (!text || text.length > 1000) throw new HttpError(400, "INVALID_COMMENT", "Comment text must contain 1–1000 characters.");
-    const id = crypto.randomUUID();
-    const now = iso(deps.nowMs);
-    const profileRow = await db.prepare("SELECT payload FROM public_profiles WHERE uid=?").bind(user.uid).first<{payload:string}>();
-    if (!profileRow) throw new HttpError(409, "PROFILE_REQUIRED", "Complete your profile before commenting.");
-    const author = parseObject(profileRow.payload);
-    let reply: Record<string, unknown> = {};
-    if (typeof body?.replyToCommentId === "string" && body.replyToCommentId.trim()) {
-      const parent = await db.prepare("SELECT author_uid,payload FROM comments WHERE id=? AND post_id=?").bind(body.replyToCommentId.trim(),postId).first<{author_uid:string;payload:string}>();
-      if (!parent || await blocked(db,user.uid,parent.author_uid)) throw new HttpError(400, "INVALID_REPLY", "The comment you are replying to is unavailable.");
-      const parentPayload = parseObject(parent.payload);
-      reply = {
-        replyToCommentId: body.replyToCommentId.trim(),
-        replyToAuthorName: String(parentPayload.authorName ?? "").slice(0,80),
-        replyToText: String(parentPayload.text ?? "").slice(0,240),
-      };
+  if (path.startsWith("/api/v1/profile-videos/") && method === "DELETE") {
+    const videoId = requireValidId(decodeURIComponent(path.slice("/api/v1/profile-videos/".length)), "videoId");
+    const existing = await db.prepare(`SELECT user_id FROM profile_videos WHERE id = ? LIMIT 1`).bind(videoId).first<{ user_id: string }>();
+    if (!existing) throw new HttpError(404, "NOT_FOUND", "Profile video not found.");
+    if (existing.user_id !== user.uid && !isAdmin) {
+      throw new HttpError(403, "FORBIDDEN", "Only the owner or a moderator can delete this video.");
     }
-    const payload = { postId, userId: user.uid, authorId: user.uid, authorName: String(author.displayName ?? "").slice(0,80), authorPhoto: typeof author.photoStoragePath === "string" ? author.photoStoragePath : null, text, likedByUids: [], ...reply };
-    await db.batch([
-      db.prepare("INSERT INTO comments(id,post_id,author_uid,created_at,payload) VALUES(?,?,?,?,?)").bind(id,postId,user.uid,now,JSON.stringify(payload)),
-      db.prepare("UPDATE posts SET updated_at=?,payload=json_set(payload,'$.commentCount',COALESCE(json_extract(payload,'$.commentCount'),0)+1) WHERE id=?").bind(now,postId),
-    ]);
-    return json({ ok: true, comment: { id, ...payload, createdAt: now } }, 201);
+    await db.prepare(`DELETE FROM profile_videos WHERE id = ?`).bind(videoId).run();
+    return jsonOk({ ok: true, deleted: true, videoId });
   }
 
-  throw new HttpError(405, "METHOD_NOT_ALLOWED", "Method not allowed for this post route.");
+  return null;
 }

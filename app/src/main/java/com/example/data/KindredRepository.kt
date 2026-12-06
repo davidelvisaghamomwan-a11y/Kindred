@@ -3,7 +3,6 @@ package com.example.data
 import android.content.Context
 import android.util.Base64
 import android.util.Log
-import com.example.R
 import com.example.model.BlockRecord
 import com.example.model.CallAudioChunk
 import com.example.model.CallSession
@@ -34,38 +33,39 @@ import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.DocumentReference
-import com.google.firebase.firestore.DocumentSnapshot
-import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.FirebaseFirestoreException
-import com.google.firebase.firestore.Source
-import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 private const val PROFILE_PHOTO_MAX_DIM = 1080
 private const val PROFILE_PHOTO_JPEG_QUALITY = 75
-private const val PROFILE_PHOTO_CLEANUP_MAX_DELETES = 1
 private const val PROFILE_PHOTO_CLEANUP_TIMEOUT_MS = 20_000L
 
 data class ProfilePhotoCleanupReport(
@@ -79,43 +79,147 @@ data class ProfilePhotoCleanupReport(
     val audit: ProfilePhotoAuditReport
 )
 
+/**
+ * Primary social, profile, discovery, calling, and messaging repository backed exclusively
+ * by Cloudflare D1 ([KindredD1ApiClient]) and Cloudflare R2 ([CloudMediaStorageService]).
+ * Firebase Authentication remains the identity source; zero Firestore fallback is used.
+ */
 class KindredRepository(
-    private val db: FirebaseFirestore,
+    val d1Api: KindredD1ApiClient = KindredD1ApiClient(),
     private val auth: FirebaseAuth = Firebase.auth,
-    private val geoService: GeoHashMatchingService = GeoHashMatchingService(db, auth),
-    private val socialRepo: SocialAndMediaRepository = SocialAndMediaRepository(db, auth),
-    private val cloudStorage: CloudMediaStorageService = CloudMediaStorageService(authProvider = { auth })
+    private val geoService: GeoHashMatchingService = GeoHashMatchingService(d1Api, auth),
+    private val socialRepo: SocialAndMediaRepository = SocialAndMediaRepository(d1Api, auth),
+    private val cloudStorage: CloudMediaStorageService = CloudMediaStorageService(
+        authProvider = { auth },
+        allowFirebaseStorageFallback = false
+    ),
+    private val currentUidProvider: () -> String? = { auth.currentUser?.uid }
 ) {
     val socialRepository: SocialAndMediaRepository
         get() = socialRepo
 
-    private val extraDiscoverableProfiles = kotlinx.coroutines.flow.MutableStateFlow<List<PublicProfile>>(emptyList())
-    private var discoverableProfilesCursor: DocumentSnapshot? = null
-    private val _hasMoreDiscoverableProfiles = kotlinx.coroutines.flow.MutableStateFlow(false)
-    val hasMoreDiscoverableProfiles: kotlinx.coroutines.flow.StateFlow<Boolean> = _hasMoreDiscoverableProfiles.asStateFlow()
-    private val isLoadingMoreDiscoverableProfiles = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Suppress("UNUSED_PARAMETER")
+    constructor(context: Context) : this()
 
-    constructor(context: Context) : this(
-        runCatching {
-            val dbId = context.applicationContext.getString(R.string.firestore_database_id).trim()
-            if (dbId.isNotBlank() && dbId != "(default)") {
-                FirebaseFirestore.getInstance(dbId)
-            } else {
-                FirebaseFirestore.getInstance()
+    private val extraDiscoverableProfiles = MutableStateFlow<List<PublicProfile>>(emptyList())
+    private var discoverableProfilesOffset = 0
+    private val _hasMoreDiscoverableProfiles = MutableStateFlow(false)
+    val hasMoreDiscoverableProfiles: StateFlow<Boolean> = _hasMoreDiscoverableProfiles.asStateFlow()
+    private val isLoadingMoreDiscoverableProfiles = AtomicBoolean(false)
+
+    // Trigger counters for immediate reactive UI updates after local writes
+    private val profileTrigger = MutableStateFlow(0L)
+    private val discoveryTrigger = MutableStateFlow(0L)
+    private val swipesTrigger = MutableStateFlow(0L)
+    private val matchesTrigger = MutableStateFlow(0L)
+    private val blocksTrigger = MutableStateFlow(0L)
+    private val presenceTrigger = MutableStateFlow(0L)
+
+    // Per-conversation messaging caches & triggers (D1 pagination + instant local feedback)
+    private val messageTriggers = ConcurrentHashMap<String, MutableStateFlow<Long>>()
+    private val olderMessagesByMatch = ConcurrentHashMap<String, MutableStateFlow<List<ChatMessage>>>()
+    private val recentSentMessagesByMatch = ConcurrentHashMap<String, MutableStateFlow<List<ChatMessage>>>()
+    private val hiddenMessageIdsByMatch = ConcurrentHashMap<String, MutableStateFlow<Set<String>>>()
+    private val nextBeforeMsByMatch = ConcurrentHashMap<String, Long>()
+    private val hasMoreMessagesByMatch = ConcurrentHashMap<String, MutableStateFlow<Boolean>>()
+    private val isLoadingOlderMessagesByMatch = ConcurrentHashMap<String, AtomicBoolean>()
+
+    // Per-conversation call & typing triggers
+    private val typingTriggers = ConcurrentHashMap<String, MutableStateFlow<Long>>()
+    private val callTriggers = ConcurrentHashMap<String, MutableStateFlow<Long>>()
+
+    // Thread-safe 2-minute TTL profile cache
+    private val profileMemoryCache = ConcurrentHashMap<String, Pair<Long, PublicProfile>>()
+    private val privateUserMemoryCache = ConcurrentHashMap<String, Pair<Long, PrivateUser>>()
+
+    private fun messageTriggerFor(matchId: String): MutableStateFlow<Long> =
+        messageTriggers.computeIfAbsent(matchId) { MutableStateFlow(0L) }
+
+    private fun olderMessagesFlowFor(matchId: String): MutableStateFlow<List<ChatMessage>> =
+        olderMessagesByMatch.computeIfAbsent(matchId) { MutableStateFlow(emptyList()) }
+
+    private fun recentSentMessagesFlowFor(matchId: String): MutableStateFlow<List<ChatMessage>> =
+        recentSentMessagesByMatch.computeIfAbsent(matchId) { MutableStateFlow(emptyList()) }
+
+    private fun hiddenMessageIdsFlowFor(matchId: String): MutableStateFlow<Set<String>> =
+        hiddenMessageIdsByMatch.computeIfAbsent(matchId) { MutableStateFlow(emptySet()) }
+
+    fun hasMoreMessagesFlow(matchId: String): StateFlow<Boolean> =
+        hasMoreMessagesByMatch.computeIfAbsent(matchId) { MutableStateFlow(false) }.asStateFlow()
+
+    fun hasMoreMessages(matchId: String): Boolean =
+        hasMoreMessagesByMatch[matchId]?.value == true
+
+    private fun typingTriggerFor(matchId: String): MutableStateFlow<Long> =
+        typingTriggers.computeIfAbsent(matchId) { MutableStateFlow(0L) }
+
+    private fun callTriggerFor(matchId: String): MutableStateFlow<Long> =
+        callTriggers.computeIfAbsent(matchId) { MutableStateFlow(0L) }
+
+    private fun currentUidOrNull(): String? =
+        currentUidProvider()?.trim()?.takeIf { it.isNotBlank() }
+
+    private fun requireUserId(): String {
+        return currentUidOrNull()
+            ?: throw IllegalStateException("User must be signed in before accessing Cloudflare D1.")
+    }
+
+    private fun <T> pollD1Flow(
+        opPath: String,
+        expectedUid: String,
+        intervalMs: Long = POLL_INTERVAL_MS,
+        triggerFlow: StateFlow<Long>? = null,
+        opType: OperationType = OperationType.LIST,
+        fetcher: suspend () -> Result<T>
+    ): Flow<T> {
+        val ticker = flow {
+            emit(0L)
+            var tick = 1L
+            while (currentCoroutineContext().isActive) {
+                delay(intervalMs)
+                emit(tick++)
             }
-        }.getOrElse { FirebaseFirestore.getInstance() }
-    )
+        }
+        val signal: Flow<Long> = if (triggerFlow != null) {
+            merge(ticker, triggerFlow)
+        } else {
+            ticker
+        }
+        return flow {
+            var hasEmitted = false
+            signal.collect {
+                val res = fetcher()
+                res.onSuccess { value ->
+                    hasEmitted = true
+                    emit(value)
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    if (currentUidOrNull() == expectedUid) {
+                        handleD1Error(err, opType, opPath)
+                    }
+                    if (!hasEmitted) {
+                        throw err
+                    }
+                }
+            }
+        }
+    }
+
+    private fun cacheMyProfileSnapshot(uid: String, profile: PublicProfile?, privateUser: PrivateUser?) {
+        val now = System.currentTimeMillis()
+        if (profile != null) {
+            profileMemoryCache[uid] = now to profile
+        }
+        if (privateUser != null) {
+            privateUserMemoryCache[uid] = now to privateUser
+        }
+    }
 
     private data class UploadedProfilePhotos(
         val urls: List<String>,
         val storagePaths: List<String>
     )
 
-    /**
-     * Decodes the bytes behind a locally-held profile photo (a data URL or a local file path) and
-     * compresses them to a max-1080px JPEG. Returns null for anything that is not local image bytes,
-     * so the caller keeps the existing upload path unchanged.
-     */
     private suspend fun compressProfilePhotoBytes(photo: String): ByteArray? =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -140,13 +244,6 @@ class KindredRepository(
             }.getOrNull()
         }
 
-    /**
-     * Deletes the Storage objects behind this user's previous profile photos once the replacement
-     * set has been uploaded and written to Firestore.
-     *
-     * Only paths under the user's own prefix are touched, paths still referenced by the new set are
-     * kept, and a failed delete is logged instead of failing the save.
-     */
     private suspend fun deleteSupersededProfilePhotos(
         uid: String,
         previous: PublicProfile?,
@@ -154,8 +251,6 @@ class KindredRepository(
         newStoragePaths: List<String>
     ) {
         if (previous == null) return
-        // Do NOT bulk-delete legacy dating-app multi-photo objects in R2 without an explicit
-        // backed-up migration pass. Only replace a single superseded active avatar object.
         if (previous.profilePhotos.size > 1 || previous.photoStoragePaths.size > 1) {
             Log.i(
                 CloudMediaStorageService.TAG,
@@ -170,12 +265,8 @@ class KindredRepository(
             newUrls = newUrls
         ) ?: return
 
-        // Last gate: re-read the saved profile and refuse to delete anything it still references.
-        // This is what stops a slow cleanup from removing the picture that is now active.
         val latest = runCatching {
-            db.collection("publicProfiles").document(uid)
-                .get(Source.SERVER).await()
-                .toObjectSafe<PublicProfile>()
+            d1Api.getMyProfileAndPreferences().getOrNull()?.first
         }.getOrNull()
         if (latest != null && !ProfilePhotoPersistence.isSafeToDeletePath(uid, previousActivePath, latest)) {
             Log.i(
@@ -231,7 +322,6 @@ class KindredRepository(
             }
         }
 
-        val perPhotoMaxBytes = (420_000 / cleanedInput.size.coerceAtLeast(1)).coerceIn(32_000, 115_000)
         val total = cleanedInput.size.toFloat()
         val resolvedUrls = mutableListOf<String>()
         val resolvedPaths = mutableListOf<String>()
@@ -278,7 +368,7 @@ class KindredRepository(
                     onFailure = { err ->
                         Log.e(
                             CloudMediaStorageService.TAG,
-                            "Cloudflare Worker upload failed for profile photo $index ($remotePath): ${err.message}",
+                            "Cloudflare R2 upload failed for profile photo $index ($remotePath): ${err.message}",
                             err
                         )
                         throw IllegalStateException(
@@ -330,11 +420,7 @@ class KindredRepository(
             }
 
             val meta = uploadRes.getOrElse { err ->
-                Log.e(
-                    CloudMediaStorageService.TAG,
-                    "Cloudflare Worker upload failed for $remotePath: ${err.message}",
-                    err
-                )
+                Log.e(CloudMediaStorageService.TAG, "Cloudflare R2 upload failed for $remotePath: ${err.message}", err)
                 throw err
             }
 
@@ -348,271 +434,86 @@ class KindredRepository(
             }
             MediaImageHelper.registerRemoteUrlAlias(downloadUrl, photoDataUrl)
 
-            val publicRef = db.collection("publicProfiles").document(uid)
-            val publicSnap = publicRef.get().await()
-            val existingPublic = publicSnap.toObjectSafe<PublicProfile>()
+            val currentRes = d1Api.getMyProfileAndPreferences()
+            val existingPublic = currentRes.getOrNull()?.first
+            val existingPrivate = currentRes.getOrNull()?.second
 
-            // A document that exists but could not be parsed must never be replaced wholesale by
-            // the creation payload: that would erase bio, gender, verification and the picture.
-            if (publicSnap.exists() && existingPublic == null) {
-                return Result.failure(
-                    IllegalStateException(
-                        "Could not load your saved profile. Please try again in a moment."
-                    )
-                )
+            val payload = JSONObject().apply {
+                put("profilePhotos", JSONArray(listOf(downloadUrl)))
+                put("photoStoragePaths", JSONArray(listOf(storagePath)))
+                if (existingPublic == null) {
+                    val fallbackName = existingPrivate?.email?.substringBefore("@")
+                        ?.trim()?.take(40)?.takeIf { it.length >= 2 }
+                        ?: "Kindred Member"
+                    val lat = existingPrivate?.exactLatitude ?: 37.7749
+                    val lng = existingPrivate?.exactLongitude ?: -122.4194
+                    put("displayName", fallbackName)
+                    put("age", 25)
+                    put("gender", "Woman")
+                    put("bio", "")
+                    put("latitude", lat)
+                    put("longitude", lng)
+                    put("interests", JSONArray())
+                    put("discoverable", true)
+                    put("profileCompleted", false)
+                }
             }
 
-            // Replace legacy multi-photo arrays with the single currently active uploaded photo.
-            val updatedPhotos = listOf(downloadUrl)
-            val updatedPaths = listOf(storagePath)
-
-            val batch = db.batch()
-            if (publicSnap.exists() && existingPublic != null) {
-                // Single source of truth for the persisted picture fields: permanent URL only.
-                val updates = mutableMapOf<String, Any>().apply {
-                    putAll(ProfilePhotoPersistence.firestorePhotoFields(downloadUrl, storagePath))
-                    put("updatedAt", FieldValue.serverTimestamp())
-                }
-                batch.update(publicRef, updates)
-
-                val geohash = existingPublic.geohash.ifBlank {
-                    GeoHashUtils.encode(
-                        existingPublic.coarseLatitude,
-                        existingPublic.coarseLongitude,
-                        precision = 7
+            val savedProfile = d1Api.upsertMyProfile(payload).getOrThrow()
+            if (savedProfile?.photoDataUrl?.trim() != downloadUrl) {
+                // One corrective retry before failing
+                val retryProfile = d1Api.upsertMyProfile(
+                    JSONObject()
+                        .put("profilePhotos", JSONArray(listOf(downloadUrl)))
+                        .put("photoStoragePaths", JSONArray(listOf(storagePath)))
+                ).getOrNull()
+                if (retryProfile?.photoDataUrl?.trim() != downloadUrl) {
+                    throw IllegalStateException(
+                        "Profile picture uploaded but could not be saved to Cloudflare D1. Please try again."
                     )
                 }
-                val geoProfilePayload = buildGeoCellPayload(
-                    uid = uid,
-                    displayName = existingPublic.displayName,
-                    age = existingPublic.age,
-                    gender = existingPublic.gender,
-                    bio = existingPublic.bio,
-                    cityLabel = existingPublic.cityLabel,
-                    country = existingPublic.country,
-                    coarseLat = existingPublic.coarseLatitude,
-                    coarseLng = existingPublic.coarseLongitude,
-                    interests = existingPublic.interests,
-                    photoDataUrl = downloadUrl,
-                    photoStoragePath = storagePath.takeIf { it.isNotBlank() },
-                    profilePhotos = updatedPhotos,
-                    photoStoragePaths = updatedPaths,
-                    discoverable = existingPublic.discoverable,
-                    dateOfBirth = existingPublic.dateOfBirth,
-                    profileCompleted = existingPublic.profileCompleted,
-                    existingPublic = existingPublic
-                )
-                geoService.stageGeoCellIndexMutations(
-                    batch = batch,
-                    userId = uid,
-                    geohash = geohash,
-                    discoverable = existingPublic.discoverable,
-                    previousGeoHash3 = existingPublic.geohash3,
-                    previousGeoHash4 = existingPublic.geohash4,
-                    baseProfileFields = geoProfilePayload,
-                    createMissingCells = true
-                )
+                cacheMyProfileSnapshot(uid, retryProfile, existingPrivate)
             } else {
-                val privateSnap = runCatching { db.collection("users").document(uid).get().await() }.getOrNull()
-                val existingPrivate = privateSnap?.toObjectSafe<PrivateUser>()
-                val fallbackName = existingPrivate?.email?.substringBefore("@")
-                    ?.trim()?.take(40)?.takeIf { it.length >= 2 }
-                    ?: "Kindred Member"
-                val lat = existingPrivate?.exactLatitude ?: 37.7749
-                val lng = existingPrivate?.exactLongitude ?: -122.4194
-                val geohash = GeoHashUtils.encode(lat, lng, precision = 7)
-                val geohash3 = geohash.take(3)
-                val geohash4 = geohash.take(4)
-
-                val createPayload = mutableMapOf<String, Any>(
-                    "userId" to uid,
-                    "displayName" to fallbackName,
-                    "age" to 25L,
-                    "gender" to "Woman",
-                    "bio" to "",
-                    "cityLabel" to "San Francisco",
-                    "country" to "United States",
-                    "coarseLatitude" to lat,
-                    "coarseLongitude" to lng,
-                    "geohash" to geohash,
-                    "geohash3" to geohash3,
-                    "geohash4" to geohash4,
-                    "interests" to emptyList<String>(),
-                    "avatarSeed" to uid.take(40),
-                    "discoverable" to true,
-                    "profileCompleted" to false,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                createPayload.putAll(
-                    ProfilePhotoPersistence.firestorePhotoFields(downloadUrl, storagePath)
-                )
-                batch.set(publicRef, createPayload)
-
-                val geoProfilePayload = buildGeoCellPayload(
-                    uid = uid,
-                    displayName = fallbackName,
-                    age = 25L,
-                    gender = "Woman",
-                    bio = "",
-                    cityLabel = "San Francisco",
-                    country = "United States",
-                    coarseLat = lat,
-                    coarseLng = lng,
-                    interests = emptyList(),
-                    photoDataUrl = downloadUrl,
-                    photoStoragePath = storagePath.takeIf { it.isNotBlank() },
-                    profilePhotos = updatedPhotos,
-                    photoStoragePaths = updatedPaths,
-                    discoverable = true,
-                    dateOfBirth = "",
-                    profileCompleted = false,
-                    existingPublic = null
-                )
-                geoService.stageGeoCellIndexMutations(
-                    batch = batch,
-                    userId = uid,
-                    geohash = geohash,
-                    discoverable = true,
-                    previousGeoHash3 = null,
-                    previousGeoHash4 = null,
-                    baseProfileFields = geoProfilePayload,
-                    createMissingCells = true
-                )
+                cacheMyProfileSnapshot(uid, savedProfile, existingPrivate)
             }
 
-            batch.commit().await()
-            verifyPersistedProfilePhoto(
-                documentRef = publicRef,
-                downloadUrl = downloadUrl,
-                storagePath = storagePath
-            )
+            profileTrigger.update { it + 1L }
             deleteSupersededProfilePhotos(
                 uid = uid,
                 previous = existingPublic,
-                newUrls = updatedPhotos,
-                newStoragePaths = updatedPaths
+                newUrls = listOf(downloadUrl),
+                newStoragePaths = listOf(storagePath)
             )
             Result.success(meta)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             val msg = CloudMediaStorageService.formatUploadError(
                 error = e,
                 operation = "profile picture update",
-                documentPath = "publicProfiles/$uid"
+                documentPath = "/api/v1/profile/me"
             )
             Log.e(CloudMediaStorageService.TAG, "uploadSingleProfilePicture failed: $msg", e)
-            Result.failure(if (e is WorkerMediaException) e else IllegalStateException(msg, e))
+            Result.failure(if (e is WorkerMediaException || e is D1ApiException) e else IllegalStateException(msg, e))
         }
     }
 
-    /**
-     * Confirms the permanent Cloudinary URL actually landed on the profile document.
-     *
-     * Success is only reported after this check: a commit that did not leave the new picture in
-     * Firestore must surface as a failure instead of an avatar that reverts moments later.
-     */
-    private suspend fun verifyPersistedProfilePhoto(
-        documentRef: DocumentReference,
-        downloadUrl: String,
-        storagePath: String
-    ) {
-        suspend fun readPersisted(): PublicProfile? {
-            return runCatching {
-                documentRef.get(Source.SERVER).await().toObjectSafe<PublicProfile>()
-            }.getOrNull() ?: runCatching {
-                documentRef.get(Source.DEFAULT).await().toObjectSafe<PublicProfile>()
-            }.getOrNull()
-        }
-
-        val firstRead = readPersisted() ?: return
-        if (firstRead.photoDataUrl?.trim() == downloadUrl) return
-
-        // One corrective write, exactly like the batch, before failing.
-        val repaired = runCatching {
-            documentRef.update(
-                ProfilePhotoPersistence.firestorePhotoFields(downloadUrl, storagePath) +
-                    mapOf("updatedAt" to FieldValue.serverTimestamp())
-            ).await()
-        }
-        if (repaired.isFailure) {
-            Log.e(
-                CloudMediaStorageService.TAG,
-                "Profile photo repair write failed for ${documentRef.path}",
-                repaired.exceptionOrNull()
-            )
-        }
-        if (readPersisted()?.photoDataUrl?.trim() != downloadUrl) {
-            throw IllegalStateException(
-                "Profile picture uploaded but could not be saved to your profile. Please try again."
-            )
-        }
-    }
-
-    /**
-     * Re-reads the saved profile and fails when the just-written content is not actually there.
-     *
-     * Only an ordinary profile save calls this: a reported success means Firestore confirmed the
-     * bio, gender and active picture, so the UI can never show "saved" for a write that vanished.
-     */
-    private suspend fun verifyProfileContentPersisted(
-        uid: String,
-        merge: ProfileContentMerge.Resolved,
-        keepPhotoMustRemain: Boolean
-    ) {
-        val snap = runCatching {
-            db.collection("publicProfiles").document(uid).get(Source.SERVER).await()
-        }.getOrElse {
-            throw IllegalStateException(
-                "Your profile changes could not be confirmed. Please check your connection and try again."
-            )
-        }
-        val confirmed = ProfileWriteVerification.isConfirmed(
-            merge = merge,
-            saved = ProfileWriteVerification.SavedProfile(
-                displayName = snap.getString("displayName"),
-                gender = snap.getString("gender"),
-                bio = snap.getString("bio"),
-                photoDataUrl = snap.getString("photoDataUrl")
-            ),
-            keepPhotoMustRemain = keepPhotoMustRemain
-        )
-        if (!confirmed) {
-            throw IllegalStateException(
-                "Your profile changes could not be saved. Please try again."
-            )
-        }
-    }
-
-    /**
-     * True when the signed-in account really has a `publicProfiles` document on the server.
-     *
-     * Used before profile bootstrap so a transient null snapshot can never be mistaken for a
-     * missing profile and rewrite saved bio, gender, verification or picture with defaults.
-     * On a read error it reports `true` so nothing destructive happens.
-     */
     suspend fun publicProfileExistsOnServer(): Boolean {
         return runCatching {
-            val uid = requireUserId()
-            db.collection("publicProfiles").document(uid).get(Source.SERVER).await().exists()
+            requireUserId()
+            val res = d1Api.getMyProfileAndPreferences()
+            if (res.isFailure) return@runCatching true
+            res.getOrNull()?.first != null
         }.getOrDefault(true)
     }
 
-    /**
-     * Audits the signed-in user's own `publicProfiles/{uid}` + synced `geoCells` and removes
-     * stale/duplicate/malformed/legacy dating-app gallery photo references while preserving the
-     * user's current active profile photo. Writes a local JSON backup before mutating Firestore
-     * and never deletes any R2 objects or other users' data.
-     */
     suspend fun cleanupLegacyProfilePhotosForCurrentUser(
         backupDir: File? = null
     ): Result<ProfilePhotoCleanupReport> {
-        var docPath = "publicProfiles"
+        val opPath = "/api/v1/profile/me"
         return try {
             val uid = requireUserId()
-            val publicRef = db.collection("publicProfiles").document(uid)
-            docPath = publicRef.path
-            val publicSnap = publicRef.get().await()
-            val existingPublic = publicSnap.toObjectSafe<PublicProfile>()
+            val existingPublic = d1Api.getMyProfileAndPreferences().getOrThrow().first
                 ?: return Result.success(
                     ProfilePhotoCleanupReport(
                         uid = uid,
@@ -657,183 +558,120 @@ class KindredRepository(
                 }
             }
 
-            var appliedActivePath: String? = null
-
-            // Re-audit the freshest document inside a transaction. Writing a cleanup decision
-            // computed from an older snapshot could erase a picture uploaded in the meantime.
-            val appliedReport: ProfilePhotoAuditReport? = db.runTransaction { tx ->
-                val latestPublic = tx.get(publicRef).toObjectSafe<PublicProfile>()
-                    ?: return@runTransaction null
-                val fresh = latestPublic.auditProfilePhotos()
-                if (!fresh.needsFirestoreCleanup) return@runTransaction null
-
-                val keepPhotos = listOfNotNull(fresh.activePhotoUrl)
-                val keepPaths = listOfNotNull(
-                    fresh.activeStoragePath?.takeIf { KindredMediaConfig.isValidStoragePath(it) }
-                )
-                val updates = mutableMapOf<String, Any>(
-                    "profilePhotos" to keepPhotos,
-                    "photoStoragePaths" to keepPaths,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                if (fresh.activePhotoUrl != null) {
-                    updates["photoDataUrl"] = fresh.activePhotoUrl
-                } else if (latestPublic.photoDataUrl != null) {
-                    updates["photoDataUrl"] = FieldValue.delete()
-                }
-                val activePath = keepPaths.firstOrNull()
-                if (activePath != null) {
-                    updates["photoStoragePath"] = activePath
-                } else if (latestPublic.photoStoragePath != null) {
-                    updates["photoStoragePath"] = FieldValue.delete()
-                }
-
-                val geohash = latestPublic.geohash.ifBlank {
-                    GeoHashUtils.encode(
-                        latestPublic.coarseLatitude,
-                        latestPublic.coarseLongitude,
-                        precision = 7
-                    )
-                }
-                val geoPayload = buildGeoCellPayload(
-                    uid = uid,
-                    displayName = latestPublic.displayName,
-                    age = latestPublic.age,
-                    gender = latestPublic.gender,
-                    bio = latestPublic.bio,
-                    cityLabel = latestPublic.cityLabel,
-                    country = latestPublic.country,
-                    coarseLat = latestPublic.coarseLatitude,
-                    coarseLng = latestPublic.coarseLongitude,
-                    interests = latestPublic.interests,
-                    photoDataUrl = fresh.activePhotoUrl,
-                    photoStoragePath = activePath,
-                    profilePhotos = keepPhotos,
-                    photoStoragePaths = keepPaths,
-                    discoverable = latestPublic.discoverable,
-                    dateOfBirth = latestPublic.dateOfBirth,
-                    profileCompleted = latestPublic.profileCompleted,
-                    existingPublic = latestPublic
-                )
-                geoService.stageGeoCellIndexMutations(
-                    transaction = tx,
-                    userId = uid,
-                    geohash = geohash,
-                    discoverable = latestPublic.discoverable,
-                    previousGeoHash3 = latestPublic.geohash3,
-                    previousGeoHash4 = latestPublic.geohash4,
-                    baseProfileFields = geoPayload,
-                    createMissingCells = false
-                )
-                tx.update(publicRef, updates)
-                appliedActivePath = activePath
-                fresh
-            }.await()
-
-            val finalReport = appliedReport ?: report
-            Log.i(
-                CloudMediaStorageService.TAG,
-                "Cleaned legacy profile photos for $uid: removedRefs=${if (appliedReport != null) finalReport.safeToRemoveFromFirestoreArrays.size else 0}, backup=$backupPath"
+            val keepPhotos = listOfNotNull(report.activePhotoUrl)
+            val keepPaths = listOfNotNull(
+                report.activeStoragePath?.takeIf { KindredMediaConfig.isValidStoragePath(it) }
             )
+            val updated = d1Api.upsertMyProfile(
+                JSONObject()
+                    .put("profilePhotos", JSONArray(keepPhotos))
+                    .put("photoStoragePaths", JSONArray(keepPaths))
+            ).getOrThrow()
+
+            cacheMyProfileSnapshot(uid, updated, null)
+            profileTrigger.update { it + 1L }
+
             Result.success(
                 ProfilePhotoCleanupReport(
                     uid = uid,
-                    cleaned = appliedReport != null,
-                    activePhotoUrl = finalReport.activePhotoUrl,
-                    activeStoragePath = appliedActivePath ?: finalReport.activeStoragePath,
-                    removedRefsCount = if (appliedReport != null) finalReport.safeToRemoveFromFirestoreArrays.size else 0,
-                    removedOrphanedPathsCount = if (appliedReport != null) finalReport.orphanedStoragePaths.size else 0,
+                    cleaned = true,
+                    activePhotoUrl = report.activePhotoUrl,
+                    activeStoragePath = keepPaths.firstOrNull() ?: report.activeStoragePath,
+                    removedRefsCount = report.safeToRemoveFromFirestoreArrays.size,
+                    removedOrphanedPathsCount = report.orphanedStoragePaths.size,
                     backupFilePath = backupPath,
-                    audit = finalReport
+                    audit = report
                 )
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            handleD1Error(e, OperationType.UPDATE, opPath)
             Result.failure(e)
         }
     }
 
-    private fun requireUserId(): String {
-        return auth.currentUser?.uid
-            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
-    }
+    fun observePrivateUser(userId: String): Flow<PrivateUser?> {
+        if (userId.isBlank() || currentUidOrNull() == null) return flowOf(null)
+        return flow {
+            privateUserMemoryCache[userId]
+                ?.takeIf { System.currentTimeMillis() - it.first <= PROFILE_CACHE_TTL_MS }
+                ?.second
+                ?.let { emit(it) }
 
-    private fun handleStreamError(error: Throwable, op: OperationType, path: String, expectedUid: String): Nothing {
-        val firestoreError = generateSequence(error) { it.cause }
-            .filterIsInstance<FirebaseFirestoreException>()
-            .firstOrNull()
-        if (firestoreError == null && error is CancellationException) throw error
-        val exceptionToLog = firestoreError ?: (error as? Exception)
-        if (exceptionToLog != null && auth.currentUser?.uid == expectedUid) {
-            handleFirestoreError(exceptionToLog, op, path)
-        }
-        throw error
-    }
-
-    fun observePrivateUser(userId: String): Flow<PrivateUser?> = flow {
-        if (userId.isBlank() || auth.currentUser == null) {
-            emit(null)
-            return@flow
-        }
-        val path = "users/$userId"
-        emitAll(
-            db.collection("users").document(userId)
-                .snapshots()
-                .map { snap -> snap.toObjectSafe<PrivateUser>() }
-                .catch { handleStreamError(it, OperationType.GET, path, userId) }
-        )
-    }
-
-    private val profileMemoryCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, PublicProfile>>()
-    private val PROFILE_CACHE_TTL_MS = 120_000L
-
-    fun observeMyPublicProfile(userId: String): Flow<PublicProfile?> = flow {
-        if (userId.isBlank() || auth.currentUser == null) {
-            emit(null)
-            return@flow
-        }
-        val cached = profileMemoryCache[userId]?.takeIf { System.currentTimeMillis() - it.first <= PROFILE_CACHE_TTL_MS }?.second
-        if (cached != null) {
-            emit(cached)
-        }
-        val path = "publicProfiles/$userId"
-        emitAll(
-            db.collection("publicProfiles").document(userId)
-                .snapshots()
-                .map { snap ->
-                    val profile = snap.toObjectSafe<PublicProfile>()
-                    if (profile != null) {
-                        profileMemoryCache[userId] = System.currentTimeMillis() to profile
-                    }
-                    profile
+            pollD1Flow(
+                opPath = "/api/v1/profile/me",
+                expectedUid = userId,
+                intervalMs = POLL_INTERVAL_MS,
+                triggerFlow = profileTrigger,
+                opType = OperationType.GET
+            ) {
+                d1Api.getMyProfileAndPreferences().map { (profile, priv) ->
+                    cacheMyProfileSnapshot(userId, profile, priv)
+                    priv
                 }
-                .catch { handleStreamError(it, OperationType.GET, path, userId) }
-        )
+            }.collect { emit(it) }
+        }
+    }
+
+    fun observeMyPublicProfile(userId: String): Flow<PublicProfile?> {
+        val currentUid = currentUidOrNull() ?: return flowOf(null)
+        if (userId.isBlank()) return flowOf(null)
+        val isMe = currentUid == userId
+        return flow {
+            profileMemoryCache[userId]
+                ?.takeIf { System.currentTimeMillis() - it.first <= PROFILE_CACHE_TTL_MS }
+                ?.second
+                ?.let { emit(it) }
+
+            pollD1Flow(
+                opPath = if (isMe) "/api/v1/profile/me" else "/api/v1/profiles/$userId",
+                expectedUid = currentUid,
+                intervalMs = POLL_INTERVAL_MS,
+                triggerFlow = profileTrigger,
+                opType = OperationType.GET
+            ) {
+                if (isMe) {
+                    d1Api.getMyProfileAndPreferences().map { (profile, priv) ->
+                        cacheMyProfileSnapshot(userId, profile, priv)
+                        profile
+                    }
+                } else {
+                    d1Api.getPublicProfile(userId).map { profile ->
+                        if (profile.userId.isNotBlank()) {
+                            profileMemoryCache[userId] = System.currentTimeMillis() to profile
+                            profile
+                        } else {
+                            null
+                        }
+                    }
+                }
+            }.collect { emit(it) }
+        }
     }
 
     fun observeDiscoverableProfiles(userId: String): Flow<List<PublicProfile>> {
-        if (userId.isBlank() || auth.currentUser == null) return flowOf(emptyList())
-        val firstPage = flow {
-            val path = "publicProfiles"
-            emitAll(
-                db.collection("publicProfiles")
-                    .whereEqualTo("discoverable", true)
-                    .limit(DISCOVERY_PAGE_SIZE)
-                    .snapshots()
-                    .map { snap ->
-                        if (extraDiscoverableProfiles.value.isEmpty()) {
-                            discoverableProfilesCursor = snap.documents.lastOrNull()
-                        }
-                        _hasMoreDiscoverableProfiles.value = snap.documents.size.toLong() >= DISCOVERY_PAGE_SIZE
-                        FirestoreReadMonitor.recordSnapshot("publicProfiles", snap)
-                        snap.toObjectsSafe<PublicProfile>()
+        if (userId.isBlank() || currentUidOrNull() == null) return flowOf(emptyList())
+        val firstPage = pollD1Flow(
+            opPath = "/api/v1/discovery",
+            expectedUid = userId,
+            intervalMs = POLL_INTERVAL_MS,
+            triggerFlow = discoveryTrigger
+        ) {
+            d1Api.getDiscovery(limit = DISCOVERY_PAGE_SIZE).map { (profiles, _) ->
+                if (extraDiscoverableProfiles.value.isEmpty()) {
+                    discoverableProfilesOffset = profiles.size
+                }
+                _hasMoreDiscoverableProfiles.value = profiles.size >= DISCOVERY_PAGE_SIZE
+                profiles.forEach { p ->
+                    if (p.userId.isNotBlank()) {
+                        profileMemoryCache[p.userId] = System.currentTimeMillis() to p
                     }
-                    .catch { handleStreamError(it, OperationType.LIST, path, userId) }
-            )
+                }
+                profiles
+            }
         }
-        return kotlinx.coroutines.flow.combine(firstPage, extraDiscoverableProfiles) { first, extra ->
+        return combine(firstPage, extraDiscoverableProfiles) { first, extra ->
             (first + extra).distinctBy { it.userId }
         }
     }
@@ -845,118 +683,162 @@ class KindredRepository(
     }
 
     suspend fun loadMoreDiscoverableProfiles(userId: String): Result<Unit> {
-        if (userId.isBlank() || auth.currentUser == null || !_hasMoreDiscoverableProfiles.value ||
+        if (userId.isBlank() || currentUidOrNull() == null || !_hasMoreDiscoverableProfiles.value ||
             !isLoadingMoreDiscoverableProfiles.compareAndSet(false, true)
         ) return Result.success(Unit)
-        val cursor = discoverableProfilesCursor ?: run {
-            isLoadingMoreDiscoverableProfiles.set(false)
-            return Result.success(Unit)
-        }
         return try {
-            val query = db.collection("publicProfiles")
-                .whereEqualTo("discoverable", true)
-                .startAfter(cursor)
-                .limit(DISCOVERY_PAGE_SIZE)
-            val snap = try { query.get(com.google.firebase.firestore.Source.SERVER).await() }
-            catch (_: Exception) { query.get(com.google.firebase.firestore.Source.DEFAULT).await() }
-            discoverableProfilesCursor = snap.documents.lastOrNull() ?: cursor
-            _hasMoreDiscoverableProfiles.value = snap.documents.size.toLong() >= DISCOVERY_PAGE_SIZE
-            FirestoreReadMonitor.recordSnapshot("publicProfiles_page", snap)
-            extraDiscoverableProfiles.value = (extraDiscoverableProfiles.value + snap.toObjectsSafe<PublicProfile>())
+            val offset = discoverableProfilesOffset.coerceAtLeast(DISCOVERY_PAGE_SIZE)
+            val nextBatch = d1Api.listProfiles(limit = DISCOVERY_PAGE_SIZE, offset = offset).getOrThrow()
+            discoverableProfilesOffset = offset + nextBatch.size
+            _hasMoreDiscoverableProfiles.value = nextBatch.size >= DISCOVERY_PAGE_SIZE
+            extraDiscoverableProfiles.value = (extraDiscoverableProfiles.value + nextBatch)
                 .distinctBy { it.userId }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.LIST, "publicProfiles")
+            handleD1Error(e, OperationType.LIST, "/api/v1/profiles")
             Result.failure(e)
         } finally {
             isLoadingMoreDiscoverableProfiles.set(false)
         }
     }
 
-    companion object {
-        private const val DISCOVERY_PAGE_SIZE = 30L
-    }
-
-    fun observeMyOutgoingSwipes(userId: String): Flow<List<SwipeRecord>> = flow {
-        if (userId.isBlank() || auth.currentUser == null) {
-            emit(emptyList())
-            return@flow
+    fun observeMyOutgoingSwipes(userId: String): Flow<List<SwipeRecord>> {
+        if (userId.isBlank() || currentUidOrNull() == null) return flowOf(emptyList())
+        return pollD1Flow(
+            opPath = "/api/v1/discovery",
+            expectedUid = userId,
+            intervalMs = POLL_INTERVAL_MS,
+            triggerFlow = swipesTrigger
+        ) {
+            d1Api.getDiscovery(limit = 100).map { it.second }
         }
-        val path = "swipes"
-        emitAll(
-            db.collection("swipes")
-                .whereEqualTo("fromUserId", userId)
-                .snapshots()
-                .map { snap -> snap.toObjectsSafe<SwipeRecord>() }
-                .catch { handleStreamError(it, OperationType.LIST, path, userId) }
-        )
     }
 
-    fun observeMyMatches(userId: String): Flow<List<MatchRecord>> = flow {
-        if (userId.isBlank() || auth.currentUser == null) {
-            emit(emptyList())
-            return@flow
+    fun observeMyMatches(userId: String): Flow<List<MatchRecord>> {
+        if (userId.isBlank() || currentUidOrNull() == null) return flowOf(emptyList())
+        return pollD1Flow(
+            opPath = "/api/v1/conversations",
+            expectedUid = userId,
+            intervalMs = POLL_INTERVAL_MS,
+            triggerFlow = matchesTrigger
+        ) {
+            d1Api.getConversations().map { list ->
+                list.sortedByDescending { it.lastMessageAt ?: it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+            }
         }
-        val path = "matches"
-        emitAll(
-            db.collection("matches")
-                .whereArrayContains("participantUids", userId)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjectsSafe<MatchRecord>()
-                        .sortedByDescending { it.lastMessageAt ?: it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
-                }
-                .catch { handleStreamError(it, OperationType.LIST, path, userId) }
-        )
     }
 
-    fun observeMessages(matchId: String, userId: String): Flow<List<ChatMessage>> = flow {
-        val path = "matches/$matchId/messages"
-        emitAll(
-            db.collection("matches").document(matchId).collection("messages")
-                .whereArrayContains("participantUids", userId)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjectsSafe<ChatMessage>()
-                        .sortedBy { it.createdAt ?: Timestamp(Long.MAX_VALUE, 0) }
+    fun observeMessages(matchId: String, userId: String): Flow<List<ChatMessage>> {
+        if (matchId.isBlank() || userId.isBlank() || currentUidOrNull() == null) {
+            return flowOf(emptyList())
+        }
+        val latestPageFlow = pollD1Flow(
+            opPath = "/api/v1/conversations/$matchId/messages",
+            expectedUid = userId,
+            intervalMs = MESSAGE_POLL_INTERVAL_MS,
+            triggerFlow = messageTriggerFor(matchId)
+        ) {
+            d1Api.getMessages(matchId = matchId, limit = MESSAGE_PAGE_SIZE).map { page ->
+                if (olderMessagesFlowFor(matchId).value.isEmpty()) {
+                    val nextCursor = page.nextBeforeMs
+                    if (nextCursor != null) {
+                        nextBeforeMsByMatch[matchId] = nextCursor
+                    } else {
+                        nextBeforeMsByMatch.remove(matchId)
+                    }
+                    hasMoreMessagesByMatch.computeIfAbsent(matchId) { MutableStateFlow(false) }.value = page.hasMore
                 }
-                .catch { handleStreamError(it, OperationType.LIST, path, userId) }
-        )
+                page.messages
+            }
+        }
+
+        return combine(
+            olderMessagesFlowFor(matchId),
+            latestPageFlow,
+            recentSentMessagesFlowFor(matchId),
+            hiddenMessageIdsFlowFor(matchId)
+        ) { older, latest, recent, hiddenIds ->
+            val merged = LinkedHashMap<String, ChatMessage>()
+            (older + latest + recent).forEach { msg ->
+                if (msg.id.isNotBlank()) {
+                    merged[msg.id] = msg
+                }
+            }
+            merged.values
+                .filter { msg ->
+                    msg.id !in hiddenIds &&
+                        !msg.isDeletedFor(userId) &&
+                        !msg.isExpiredAt()
+                }
+                .sortedBy { it.createdAt ?: Timestamp(Long.MAX_VALUE, 0) }
+        }
+    }
+
+    suspend fun loadOlderMessages(matchId: String): Result<Int> {
+        if (matchId.isBlank() || currentUidOrNull() == null) return Result.success(0)
+        val hasMore = hasMoreMessagesByMatch[matchId]?.value ?: false
+        val cursor = nextBeforeMsByMatch[matchId] ?: return Result.success(0)
+        if (!hasMore) return Result.success(0)
+        val gate = isLoadingOlderMessagesByMatch.computeIfAbsent(matchId) { AtomicBoolean(false) }
+        if (!gate.compareAndSet(false, true)) return Result.success(0)
+
+        return try {
+            val page = d1Api.getMessages(matchId = matchId, limit = MESSAGE_PAGE_SIZE, beforeMs = cursor).getOrThrow()
+            val nextCursor = page.nextBeforeMs
+            if (nextCursor != null) {
+                nextBeforeMsByMatch[matchId] = nextCursor
+            } else {
+                nextBeforeMsByMatch.remove(matchId)
+            }
+            hasMoreMessagesByMatch.computeIfAbsent(matchId) { MutableStateFlow(false) }.value = page.hasMore
+            if (page.messages.isNotEmpty()) {
+                val olderFlow = olderMessagesFlowFor(matchId)
+                olderFlow.update { existing ->
+                    (page.messages + existing).distinctBy { it.id }
+                }
+                messageTriggerFor(matchId).update { it + 1L }
+            }
+            Result.success(page.messages.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleD1Error(e, OperationType.LIST, "/api/v1/conversations/$matchId/messages")
+            Result.failure(e)
+        } finally {
+            gate.set(false)
+        }
     }
 
     fun observePartnerTyping(matchId: String, partnerUserId: String, viewerUserId: String): Flow<TypingStatus?> {
-        if (matchId.isBlank() || partnerUserId.isBlank() || viewerUserId.isBlank()) {
+        if (matchId.isBlank() || partnerUserId.isBlank() || viewerUserId.isBlank() || currentUidOrNull() == null) {
             return flowOf(null)
         }
-        val path = "matches/$matchId/typing/$partnerUserId"
-        return flow {
-            emitAll(
-                db.collection("matches").document(matchId).collection("typing").document(partnerUserId)
-                    .snapshots()
-                    .map { snap -> snap.toObjectSafe<TypingStatus>() }
-                    .catch { handleStreamError(it, OperationType.GET, path, viewerUserId) }
-            )
+        return pollD1Flow(
+            opPath = "/api/v1/conversations/$matchId/typing/$partnerUserId",
+            expectedUid = viewerUserId,
+            intervalMs = MESSAGE_POLL_INTERVAL_MS,
+            triggerFlow = typingTriggerFor(matchId),
+            opType = OperationType.GET
+        ) {
+            d1Api.getTypingStatus(matchId, partnerUserId)
         }
     }
 
     fun observeMatchCalls(matchId: String, viewerUserId: String): Flow<List<CallSession>> {
-        if (matchId.isBlank() || viewerUserId.isBlank()) {
+        if (matchId.isBlank() || viewerUserId.isBlank() || currentUidOrNull() == null) {
             return flowOf(emptyList())
         }
-        val path = "matches/$matchId/calls"
-        return flow {
-            emitAll(
-                db.collection("matches").document(matchId).collection("calls")
-                    .whereArrayContains("participantUids", viewerUserId)
-                    .snapshots()
-                    .map { snap ->
-                        snap.toObjectsSafe<CallSession>()
-                            .sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
-                    }
-                    .catch { handleStreamError(it, OperationType.LIST, path, viewerUserId) }
-            )
+        return pollD1Flow(
+            opPath = "/api/v1/conversations/$matchId/calls",
+            expectedUid = viewerUserId,
+            intervalMs = CALL_POLL_INTERVAL_MS,
+            triggerFlow = callTriggerFor(matchId)
+        ) {
+            d1Api.getCallsForConversation(matchId).map { list ->
+                list.sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+            }
         }
     }
 
@@ -965,25 +847,27 @@ class KindredRepository(
         callId: String,
         viewerUserId: String
     ): Flow<List<CallAudioChunk>> {
-        if (matchId.isBlank() || callId.isBlank() || viewerUserId.isBlank()) {
+        if (matchId.isBlank() || callId.isBlank() || viewerUserId.isBlank() || currentUidOrNull() == null) {
             return flowOf(emptyList())
         }
-        val path = "matches/$matchId/calls/$callId/audioChunks"
         return flow {
-            emitAll(
-                db.collection("matches")
-                    .document(matchId)
-                    .collection("calls")
-                    .document(callId)
-                    .collection("audioChunks")
-                    .whereArrayContains("participantUids", viewerUserId)
-                    .snapshots()
-                    .map { snap ->
-                        snap.toObjectsSafe<CallAudioChunk>()
-                            .sortedBy { it.seq }
+            val collected = LinkedHashMap<String, CallAudioChunk>()
+            var lastSeq = -1L
+            while (currentCoroutineContext().isActive) {
+                val res = d1Api.getCallAudioChunks(matchId, callId, afterSeq = lastSeq)
+                res.onSuccess { newChunks ->
+                    newChunks.forEach { chunk ->
+                        val key = chunk.id.ifBlank { "${chunk.senderUid}_${chunk.seq}" }
+                        collected[key] = chunk
+                        if (chunk.seq > lastSeq) lastSeq = chunk.seq
                     }
-                    .catch { handleStreamError(it, OperationType.LIST, path, viewerUserId) }
-            )
+                    emit(collected.values.sortedBy { it.seq }.takeLast(40))
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    if (collected.isEmpty()) throw err
+                }
+                delay(CALL_MEDIA_POLL_INTERVAL_MS)
+            }
         }
     }
 
@@ -992,75 +876,60 @@ class KindredRepository(
         callId: String,
         viewerUserId: String
     ): Flow<List<CallVideoFrame>> {
-        if (matchId.isBlank() || callId.isBlank() || viewerUserId.isBlank()) {
+        if (matchId.isBlank() || callId.isBlank() || viewerUserId.isBlank() || currentUidOrNull() == null) {
             return flowOf(emptyList())
         }
-        val path = "matches/$matchId/calls/$callId/videoFrames"
         return flow {
-            emitAll(
-                db.collection("matches")
-                    .document(matchId)
-                    .collection("calls")
-                    .document(callId)
-                    .collection("videoFrames")
-                    .whereArrayContains("participantUids", viewerUserId)
-                    .snapshots()
-                    .map { snap ->
-                        snap.toObjectsSafe<CallVideoFrame>()
-                            .sortedByDescending { it.seq }
+            val latestBySender = LinkedHashMap<String, CallVideoFrame>()
+            var lastSeq = -1L
+            while (currentCoroutineContext().isActive) {
+                val res = d1Api.getCallVideoFrames(matchId, callId, afterSeq = lastSeq)
+                res.onSuccess { frames ->
+                    frames.forEach { frame ->
+                        val prev = latestBySender[frame.senderUid]
+                        if (prev == null || frame.seq >= prev.seq) {
+                            latestBySender[frame.senderUid] = frame
+                        }
+                        if (frame.seq > lastSeq) lastSeq = frame.seq
                     }
-                    .catch { handleStreamError(it, OperationType.LIST, path, viewerUserId) }
-            )
+                    emit(latestBySender.values.sortedByDescending { it.seq })
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    if (latestBySender.isEmpty()) throw err
+                }
+                delay(CALL_MEDIA_POLL_INTERVAL_MS)
+            }
         }
     }
 
     fun observeUserPresence(targetUserId: String, viewerUserId: String): Flow<UserPresence?> {
-        if (targetUserId.isBlank() || viewerUserId.isBlank()) {
+        if (targetUserId.isBlank() || viewerUserId.isBlank() || currentUidOrNull() == null) {
             return flowOf(null)
         }
-        val path = "presence/$targetUserId"
-        return flow {
-            emitAll(
-                db.collection("presence").document(targetUserId)
-                    .snapshots()
-                    .map { snap -> snap.toObjectSafe<UserPresence>() }
-                    .catch { handleStreamError(it, OperationType.GET, path, viewerUserId) }
-            )
+        return pollD1Flow(
+            opPath = "/api/v1/presence",
+            expectedUid = viewerUserId,
+            intervalMs = POLL_INTERVAL_MS,
+            triggerFlow = presenceTrigger,
+            opType = OperationType.GET
+        ) {
+            d1Api.getAllPresence().map { list ->
+                list.firstOrNull { it.userId == targetUserId || it.id == targetUserId }
+            }
         }
     }
 
     suspend fun updatePresence(online: Boolean, hideOnlineStatus: Boolean? = null): Result<Unit> {
-        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
-        val docRef = db.collection("presence").document(uid)
+        if (currentUidOrNull() == null) return Result.success(Unit)
         return try {
-            val existing = docRef.get().await()
-            if (existing.exists()) {
-                val updates = mutableMapOf<String, Any>(
-                    "online" to online,
-                    "lastSeenAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                if (hideOnlineStatus != null) {
-                    updates["hideOnlineStatus"] = hideOnlineStatus
-                }
-                docRef.update(updates).await()
-            } else {
-                val payload = mutableMapOf<String, Any>(
-                    "userId" to uid,
-                    "online" to online,
-                    "lastSeenAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                if (hideOnlineStatus != null) {
-                    payload["hideOnlineStatus"] = hideOnlineStatus
-                }
-                docRef.set(payload).await()
-            }
+            val hidden = hideOnlineStatus ?: false
+            d1Api.updatePresence(online = online && !hidden, hideOnlineStatus = hidden).getOrThrow()
+            presenceTrigger.update { it + 1L }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            handleD1Error(e, OperationType.WRITE, "/api/v1/presence")
             Result.failure(e)
         }
     }
@@ -1081,35 +950,28 @@ class KindredRepository(
         val safeVideosVis = if (videosVisibility in allowedVisibility) videosVisibility else VisibilityLevel.EVERYONE
         val safeInfoVis = if (infoVisibility in allowedVisibility) infoVisibility else VisibilityLevel.EVERYONE
 
-        var docPath = "publicProfiles"
         return try {
             val uid = requireUserId()
-            val publicRef = db.collection("publicProfiles").document(uid)
-            docPath = publicRef.path
+            val privSetting = if (safePhotosVis == VisibilityLevel.FOLLOWERS_ONLY &&
+                safeVideosVis == VisibilityLevel.FOLLOWERS_ONLY
+            ) "PRIVATE" else "PUBLIC"
 
-            // The public profile is the authoritative source for account privacy.
-            // Do not include the owner-only /users document or optional GeoCell mirrors
-            // in the same write: either legacy document can fail its stricter full-record
-            // validation and reject the privacy change for the actual public profile.
-            val pubSnap = publicRef.get().await()
-            require(pubSnap.exists()) { "Your public profile could not be found. Please reload your profile and try again." }
+            val payload = JSONObject()
+                .put("hideOnlineStatus", hideOnlineStatus)
+                .put("photosVisibility", safePhotosVis)
+                .put("videosVisibility", safeVideosVis)
+                .put("infoVisibility", safeInfoVis)
+                .put("accountPrivacy", privSetting)
 
-            publicRef.update(
-                mapOf(
-                    "hideOnlineStatus" to hideOnlineStatus,
-                    "photosVisibility" to safePhotosVis,
-                    "videosVisibility" to safeVideosVis,
-                    "infoVisibility" to safeInfoVis,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-
+            val saved = d1Api.upsertMyProfile(payload).getOrThrow()
+            cacheMyProfileSnapshot(uid, saved, null)
+            profileTrigger.update { it + 1L }
             updatePresence(online = !hideOnlineStatus, hideOnlineStatus = hideOnlineStatus)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            handleD1Error(e, OperationType.UPDATE, "/api/v1/profile/me")
             Result.failure(e)
         }
     }
@@ -1119,120 +981,74 @@ class KindredRepository(
         if (cleanToken.length !in 10..512) {
             return Result.failure(IllegalArgumentException("Invalid FCM registration token."))
         }
-        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
-        val tokenId = KindredNotificationHelper.tokenDocumentId(cleanToken)
-        val docRef = db.collection("users").document(uid).collection("fcmTokens").document(tokenId)
+        if (currentUidOrNull() == null) return Result.success(Unit)
         return try {
-            docRef.set(
-                mapOf(
-                    "userId" to uid,
-                    "token" to cleanToken,
-                    "platform" to "android",
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            d1Api.registerDeviceToken(cleanToken, platform = "ANDROID").getOrThrow()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            handleD1Error(e, OperationType.WRITE, "/api/v1/device-tokens")
             Result.failure(e)
         }
     }
 
     suspend fun deleteFcmToken(token: String): Result<Unit> {
         val cleanToken = token.trim()
-        if (cleanToken.length !in 10..512) {
+        if (cleanToken.length !in 10..512 || currentUidOrNull() == null) {
             return Result.success(Unit)
         }
-        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
-        val tokenId = KindredNotificationHelper.tokenDocumentId(cleanToken)
-        val docRef = db.collection("users").document(uid).collection("fcmTokens").document(tokenId)
         return try {
-            docRef.delete().await()
+            d1Api.unregisterDeviceToken(cleanToken).getOrThrow()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docRef.path)
+            handleD1Error(e, OperationType.DELETE, "/api/v1/device-tokens")
             Result.failure(e)
         }
     }
 
-    fun observeUsersIBlocked(userId: String): Flow<List<BlockRecord>> = flow {
-        val path = "blocks"
-        emitAll(
-            db.collection("blocks")
-                .whereEqualTo("blockerUid", userId)
-                .snapshots()
-                .map { snap -> snap.toObjectsSafe<BlockRecord>() }
-                .catch { handleStreamError(it, OperationType.LIST, path, userId) }
-        )
+    fun observeUsersIBlocked(userId: String): Flow<List<BlockRecord>> {
+        if (userId.isBlank() || currentUidOrNull() == null) return flowOf(emptyList())
+        return pollD1Flow(
+            opPath = "/api/v1/blocks",
+            expectedUid = userId,
+            intervalMs = POLL_INTERVAL_MS,
+            triggerFlow = blocksTrigger
+        ) {
+            d1Api.getBlocks().map { blocks -> blocks.filter { it.blockerUid == userId } }
+        }
     }
 
-    fun observeUsersWhoBlockedMe(userId: String): Flow<List<BlockRecord>> = flow {
-        val path = "blocks"
-        emitAll(
-            db.collection("blocks")
-                .whereEqualTo("blockedUid", userId)
-                .snapshots()
-                .map { snap -> snap.toObjectsSafe<BlockRecord>() }
-                .catch { handleStreamError(it, OperationType.LIST, path, userId) }
-        )
+    fun observeUsersWhoBlockedMe(userId: String): Flow<List<BlockRecord>> {
+        if (userId.isBlank() || currentUidOrNull() == null) return flowOf(emptyList())
+        return pollD1Flow(
+            opPath = "/api/v1/blocks",
+            expectedUid = userId,
+            intervalMs = POLL_INTERVAL_MS,
+            triggerFlow = blocksTrigger
+        ) {
+            d1Api.getBlocks().map { blocks -> blocks.filter { it.blockedUid == userId } }
+        }
     }
 
     suspend fun isUsernameAvailable(rawUsername: String): Result<Boolean> {
         return try {
-            val uid = requireUserId()
+            requireUserId()
             when (val validation = UsernameUtils.validateFormat(rawUsername)) {
                 UsernameValidationResult.Empty ->
-                    return Result.failure(IllegalArgumentException("Enter a username."))
+                    Result.failure(IllegalArgumentException("Enter a username."))
                 is UsernameValidationResult.Invalid ->
-                    return Result.failure(IllegalArgumentException(validation.message))
-                is UsernameValidationResult.Valid -> {
-                    val key = validation.normalized
-                    val claimSnap = db.collection("usernames").document(key).get().await()
-                    if (claimSnap.exists()) {
-                        val ownerUid = claimSnap.getString("userId")
-                        if (!ownerUid.isNullOrBlank() && ownerUid != uid) {
-                            return Result.success(false)
-                        }
-                        if (ownerUid == uid) {
-                            return Result.success(true)
-                        }
-                    }
-                    val legacyMatches = db.collection("publicProfiles")
-                        .whereEqualTo("discoverable", true)
-                        .whereEqualTo("username", key)
-                        .limit(2)
-                        .get()
-                        .await()
-                    val takenByAnother = legacyMatches.documents.any { doc ->
-                        val docUid = doc.getString("userId") ?: doc.id
-                        docUid != uid
-                    }
-                    Result.success(!takenByAnother)
-                }
+                    Result.failure(IllegalArgumentException(validation.message))
+                is UsernameValidationResult.Valid ->
+                    d1Api.checkUsernameAvailable(validation.normalized)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.GET, "usernames")
+            handleD1Error(e, OperationType.GET, "/api/v1/usernames/check")
             Result.failure(e)
-        }
-    }
-
-    private suspend fun isUsernameTakenInPublicProfiles(usernameKey: String, currentUid: String): Boolean {
-        if (usernameKey.isBlank()) return false
-        val legacyMatches = db.collection("publicProfiles")
-            .whereEqualTo("discoverable", true)
-            .whereEqualTo("username", usernameKey)
-            .limit(2)
-            .get()
-            .await()
-        return legacyMatches.documents.any { doc ->
-            val docUid = doc.getString("userId") ?: doc.id
-            docUid != currentUid
         }
     }
 
@@ -1242,8 +1058,6 @@ class KindredRepository(
         age: Int,
         gender: String,
         bio: String,
-        cityLabel: String,
-        country: String = "United States",
         latitude: Double,
         longitude: Double,
         interests: List<String>,
@@ -1271,53 +1085,33 @@ class KindredRepository(
         val safeMaxAge = maxAgePref.coerceIn(safeMinAge, 99)
         val safeDistance = maxDistanceKm.coerceIn(5, 500)
         val cleanBio = bio.trim().take(400)
-        val cleanCity = cityLabel.trim().ifBlank { "Nearby" }.take(80)
-        val cleanCountry = country.trim().take(80)
         val cleanInterests = interests.map { it.trim().take(40) }.filter { it.isNotBlank() }.distinct().take(8)
         val candidatePhotos = (profilePhotos + listOfNotNull(photoDataUrl))
             .map { it.trim() }
-            .filter { CloudMediaStorageService.isRemoteHttpUrl(it) && ProfilePhotoAudit.isRenderablePublicProfilePhoto(it) }
+            .filter { ProfilePhotoAudit.isRenderablePublicProfilePhoto(it) && (CloudMediaStorageService.isRemoteHttpUrl(it) || it.length <= 920_000) }
             .distinct()
             .take(1)
         val coarseLat = LocationAndGeoHelper.roundToCoarse(latitude.coerceIn(-90.0, 90.0))
         val coarseLng = LocationAndGeoHelper.roundToCoarse(longitude.coerceIn(-180.0, 180.0))
         val geohash = GeoHashUtils.encode(coarseLat, coarseLng, precision = 7)
-        val geohash3 = geohash.take(3)
-        val geohash4 = geohash.take(4)
 
-        var currentPath = "users"
         var previousProfile: PublicProfile? = null
         var savedPhotoUrls: List<String> = emptyList()
         var savedPhotoPaths: List<String> = emptyList()
+
         return try {
             val uid = requireUserId()
             val outcome = withTimeout(CloudMediaStorageService.UPLOAD_TIMEOUT_MS) {
-                val privateRef = db.collection("users").document(uid)
-                val publicRef = db.collection("publicProfiles").document(uid)
-
-                val publicSnap = publicRef.get().await()
-                val existingPublic = publicSnap.toObjectSafe<PublicProfile>()
+                val existingPublic = d1Api.getMyProfileAndPreferences().getOrNull()?.first
                 previousProfile = existingPublic
 
-                val preEval = UsernameUtils.evaluateChange(
+                val eval = UsernameUtils.evaluateChange(
                     rawUsername = username ?: existingPublic?.username.orEmpty(),
                     existingUsername = existingPublic?.username.orEmpty(),
                     existingMonth = existingPublic?.usernameChangeMonth.orEmpty(),
                     existingCount = existingPublic?.usernameChangesInMonth ?: 0L
                 ).getOrElse { return@withTimeout Result.failure(it) }
 
-                if (preEval.normalizedUsername.isNotBlank() &&
-                    preEval.normalizedUsername != UsernameUtils.normalize(existingPublic?.username.orEmpty()) &&
-                    isUsernameTakenInPublicProfiles(preEval.normalizedUsername, uid)
-                ) {
-                    return@withTimeout Result.failure(
-                        IllegalStateException("That username is already taken. Please choose another.")
-                    )
-                }
-
-                // Bootstrap/onboarding may legitimately arrive without a photo (first snapshot or a
-                // transient read failure). Keep the photo already saved on the account instead of
-                // treating the empty input as a removal.
                 val photosForSave = ProfilePhotoAudit.photosToPersist(candidatePhotos, existingPublic)
                 val uploadedPhotos = uploadProfilePhotosToCloud(
                     uid = uid,
@@ -1329,223 +1123,40 @@ class KindredRepository(
                 val cleanPhotoPaths = uploadedPhotos.storagePaths
                 savedPhotoUrls = cleanPhotos
                 savedPhotoPaths = cleanPhotoPaths
-                val primaryPhoto = cleanPhotos.firstOrNull()
-                val primaryPhotoPath = cleanPhotoPaths.firstOrNull()?.takeIf {
-                    it.startsWith("users/") || it.startsWith("profile_pictures/")
+
+                val cleanDob = dateOfBirth.trim().take(16)
+                val resolvedDob = if (cleanDob.isNotBlank()) cleanDob else existingPublic?.dateOfBirth.orEmpty()
+
+                val payload = JSONObject().apply {
+                    put("displayName", cleanName)
+                    put("age", safeAge)
+                    put("gender", normalizedGender)
+                    put("bio", cleanBio)
+                    put("latitude", coarseLat)
+                    put("longitude", coarseLng)
+                    put("geohash", geohash)
+                    put("interests", JSONArray(cleanInterests))
+                    put("discoverable", discoverable)
+                    put("profileCompleted", profileCompleted)
+                    put("interestedIn", interestedIn)
+                    put("minAge", safeMinAge)
+                    put("maxAge", safeMaxAge)
+                    put("maxDistanceKm", safeDistance)
+                    put("username", eval.normalizedUsername)
+                    if (!email.isNullOrBlank()) put("email", email.take(200))
+                    if (pronouns != null) put("pronouns", pronouns.trim().take(30))
+                    if (profileLink != null) put("profileLink", profileLink.trim().take(200))
+                    if (resolvedDob.isNotBlank()) put("dateOfBirth", resolvedDob)
+                    if (cleanPhotos.isNotEmpty()) {
+                        put("profilePhotos", JSONArray(cleanPhotos))
+                        put("photoStoragePaths", JSONArray(cleanPhotoPaths))
+                    }
                 }
 
-                currentPath = publicRef.path
-                db.runTransaction { tx ->
-                    val txPrivateSnap = tx.get(privateRef)
-                    val txPublicSnap = tx.get(publicRef)
-                    val txExistingPublic = txPublicSnap.toObjectSafe<PublicProfile>()
-                    val txOldKey = UsernameUtils.normalize(txExistingPublic?.username.orEmpty())
-
-                    val eval = UsernameUtils.evaluateChange(
-                        rawUsername = username ?: txExistingPublic?.username.orEmpty(),
-                        existingUsername = txExistingPublic?.username.orEmpty(),
-                        existingMonth = txExistingPublic?.usernameChangeMonth.orEmpty(),
-                        existingCount = txExistingPublic?.usernameChangesInMonth ?: 0L
-                    ).getOrThrow()
-
-                    val nextKey = eval.normalizedUsername
-                    val newClaimRef = if (nextKey.isNotBlank()) {
-                        db.collection("usernames").document(nextKey)
-                    } else null
-                    val newClaimSnap = newClaimRef?.let { tx.get(it) }
-                    if (newClaimSnap != null && newClaimSnap.exists()) {
-                        val ownerUid = newClaimSnap.getString("userId")
-                        if (!ownerUid.isNullOrBlank() && ownerUid != uid) {
-                            throw IllegalStateException("That username is already taken. Please choose another.")
-                        }
-                    }
-
-                    val oldClaimRef = if (txOldKey.isNotBlank() && txOldKey != nextKey) {
-                        db.collection("usernames").document(txOldKey)
-                    } else null
-                    val oldClaimSnap = oldClaimRef?.let { tx.get(it) }
-
-                    // All reads completed above; perform writes below
-                    if (txPrivateSnap.exists()) {
-                        val updatePrivate = mutableMapOf<String, Any>(
-                            "interestedIn" to interestedIn,
-                            "minAgePref" to safeMinAge.toLong(),
-                            "maxAgePref" to safeMaxAge.toLong(),
-                            "maxDistanceKm" to safeDistance.toLong(),
-                            "exactLatitude" to latitude.coerceIn(-90.0, 90.0),
-                            "exactLongitude" to longitude.coerceIn(-180.0, 180.0),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                        if (!email.isNullOrBlank()) {
-                            updatePrivate["email"] = email.take(200)
-                        }
-                        tx.update(privateRef, updatePrivate)
-                    } else {
-                        val createPrivate = mutableMapOf<String, Any>(
-                            "userId" to uid,
-                            "interestedIn" to interestedIn,
-                            "minAgePref" to safeMinAge.toLong(),
-                            "maxAgePref" to safeMaxAge.toLong(),
-                            "maxDistanceKm" to safeDistance.toLong(),
-                            "exactLatitude" to latitude.coerceIn(-90.0, 90.0),
-                            "exactLongitude" to longitude.coerceIn(-180.0, 180.0),
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                        if (!email.isNullOrBlank()) {
-                            createPrivate["email"] = email.take(200)
-                        }
-                        tx.set(privateRef, createPrivate)
-                    }
-
-                    val cleanDob = dateOfBirth.trim().take(16)
-                    val resolvedDob = if (cleanDob.isNotBlank()) cleanDob else txExistingPublic?.dateOfBirth.orEmpty()
-
-                    val nextPronouns = pronouns?.trim()?.take(30)
-                    val nextProfileLink = profileLink?.trim()?.take(200)
-
-                    if (txPublicSnap.exists()) {
-                        val updatePublic = mutableMapOf<String, Any>(
-                            "displayName" to cleanName,
-                            "age" to safeAge.toLong(),
-                            "gender" to normalizedGender,
-                            "bio" to cleanBio,
-                            "cityLabel" to cleanCity,
-                            "country" to cleanCountry,
-                            "coarseLatitude" to coarseLat,
-                            "coarseLongitude" to coarseLng,
-                            "geohash" to geohash,
-                            "geohash3" to geohash3,
-                            "geohash4" to geohash4,
-                            "interests" to cleanInterests,
-                            "profilePhotos" to cleanPhotos,
-                            "photoStoragePaths" to cleanPhotoPaths,
-                            "avatarSeed" to uid.take(40),
-                            "discoverable" to discoverable,
-                            "profileCompleted" to profileCompleted,
-                            "username" to nextKey,
-                            "usernameChangeMonth" to eval.nextMonthKey,
-                            "usernameChangesInMonth" to eval.nextChangesInMonth,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                        if (nextPronouns != null) {
-                            updatePublic["pronouns"] = nextPronouns
-                        }
-                        if (nextProfileLink != null) {
-                            updatePublic["profileLink"] = nextProfileLink
-                        }
-                        if (resolvedDob.isNotBlank()) {
-                            updatePublic["dateOfBirth"] = resolvedDob
-                        }
-                        // A save that supplied no picture is not a request to remove one: an
-                        // unrelated profile update must never erase the saved Cloudinary URL.
-                        if (primaryPhoto != null) {
-                            updatePublic["photoDataUrl"] = primaryPhoto
-                        } else {
-                            updatePublic.remove("photoDataUrl")
-                            updatePublic.remove("profilePhotos")
-                            updatePublic.remove("photoStoragePaths")
-                        }
-                        if (primaryPhotoPath != null) {
-                            updatePublic["photoStoragePath"] = primaryPhotoPath
-                        } else {
-                            updatePublic.remove("photoStoragePath")
-                        }
-                        tx.update(publicRef, updatePublic)
-                    } else {
-                        val createPublic = mutableMapOf<String, Any>(
-                            "userId" to uid,
-                            "displayName" to cleanName,
-                            "age" to safeAge.toLong(),
-                            "gender" to normalizedGender,
-                            "bio" to cleanBio,
-                            "cityLabel" to cleanCity,
-                            "country" to cleanCountry,
-                            "coarseLatitude" to coarseLat,
-                            "coarseLongitude" to coarseLng,
-                            "geohash" to geohash,
-                            "geohash3" to geohash3,
-                            "geohash4" to geohash4,
-                            "interests" to cleanInterests,
-                            "profilePhotos" to cleanPhotos,
-                            "photoStoragePaths" to cleanPhotoPaths,
-                            "avatarSeed" to uid.take(40),
-                            "discoverable" to discoverable,
-                            "profileCompleted" to profileCompleted,
-                            "username" to nextKey,
-                            "usernameChangeMonth" to eval.nextMonthKey,
-                            "usernameChangesInMonth" to eval.nextChangesInMonth,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                        if (nextPronouns != null) {
-                            createPublic["pronouns"] = nextPronouns
-                        }
-                        if (nextProfileLink != null) {
-                            createPublic["profileLink"] = nextProfileLink
-                        }
-                        if (resolvedDob.isNotBlank()) {
-                            createPublic["dateOfBirth"] = resolvedDob
-                        }
-                        if (primaryPhoto != null) {
-                            createPublic["photoDataUrl"] = primaryPhoto
-                        }
-                        if (primaryPhotoPath != null) {
-                            createPublic["photoStoragePath"] = primaryPhotoPath
-                        }
-                        tx.set(publicRef, createPublic)
-                    }
-
-                    if (newClaimRef != null) {
-                        val claimPayload = mapOf(
-                            "userId" to uid,
-                            "username" to nextKey,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                        if (newClaimSnap != null && newClaimSnap.exists()) {
-                            tx.update(newClaimRef, claimPayload)
-                        } else {
-                            tx.set(newClaimRef, claimPayload)
-                        }
-                    }
-
-                    if (oldClaimRef != null && oldClaimSnap != null && oldClaimSnap.exists() &&
-                        oldClaimSnap.getString("userId") == uid
-                    ) {
-                        tx.delete(oldClaimRef)
-                    }
-
-                    val geoProfilePayload = buildGeoCellPayload(
-                        uid = uid,
-                        displayName = cleanName,
-                        age = safeAge.toLong(),
-                        gender = normalizedGender,
-                        bio = cleanBio,
-                        cityLabel = cleanCity,
-                        country = cleanCountry,
-                        coarseLat = coarseLat,
-                        coarseLng = coarseLng,
-                        interests = cleanInterests,
-                        photoDataUrl = primaryPhoto,
-                        photoStoragePath = primaryPhotoPath,
-                        profilePhotos = cleanPhotos,
-                        photoStoragePaths = cleanPhotoPaths,
-                        discoverable = discoverable,
-                        dateOfBirth = resolvedDob,
-                        profileCompleted = profileCompleted,
-                        existingPublic = txExistingPublic
-                    )
-                    geoService.stageGeoCellIndexMutations(
-                        transaction = tx,
-                        userId = uid,
-                        geohash = geohash,
-                        discoverable = discoverable,
-                        previousGeoHash3 = txExistingPublic?.geohash3,
-                        previousGeoHash4 = txExistingPublic?.geohash4,
-                        baseProfileFields = geoProfilePayload,
-                        createMissingCells = true
-                    )
-                }.await()
+                val savedProfile = d1Api.upsertMyProfile(payload).getOrThrow()
+                cacheMyProfileSnapshot(uid, savedProfile, null)
+                profileTrigger.update { it + 1L }
+                discoveryTrigger.update { it + 1L }
                 Result.success(Unit)
             }
             if (outcome.isSuccess && savedPhotoUrls.isNotEmpty()) {
@@ -1559,7 +1170,7 @@ class KindredRepository(
             outcome
         } catch (e: TimeoutCancellationException) {
             val msg = CloudMediaStorageService.formatUploadError(e)
-            Log.e(CloudMediaStorageService.TAG, "saveProfileAndPreferences timed out for $currentPath", e)
+            Log.e(CloudMediaStorageService.TAG, "saveProfileAndPreferences timed out", e)
             Result.failure(IOException(msg, e))
         } catch (e: CancellationException) {
             throw e
@@ -1569,25 +1180,18 @@ class KindredRepository(
             Result.failure(e)
         } catch (e: Exception) {
             val msg = CloudMediaStorageService.formatUploadError(e)
-            Log.e(CloudMediaStorageService.TAG, "saveProfileAndPreferences failed for $currentPath: $msg", e)
-            handleFirestoreError(e, OperationType.WRITE, currentPath)
+            Log.e(CloudMediaStorageService.TAG, "saveProfileAndPreferences failed: $msg", e)
+            handleD1Error(e, OperationType.WRITE, "/api/v1/profile/me")
             Result.failure(IllegalStateException(msg, e))
         }
     }
 
-    /**
-     * Focused update for the Edit Profile flow (name, username, pronouns, bio, link, gender, interests, and photos).
-     * Atomically enforces unique usernames, max 3 username changes/month, /publicProfiles/{uid}, and /geoCells/{cellId}/profiles/{uid}.
-     * Falls back to creating a baseline profile if the user has not saved a profile yet.
-     */
     suspend fun updateProfileContent(
         email: String?,
         fallbackDisplayName: String?,
         bio: String,
         interests: List<String>,
         profilePhotos: List<String>,
-        cityLabel: String? = null,
-        country: String? = null,
         displayName: String? = null,
         gender: String? = null,
         dateOfBirth: String? = null,
@@ -1608,32 +1212,16 @@ class KindredRepository(
             .take(8)
         val candidatePhotos = profilePhotos
             .map { it.trim() }
-            .filter { CloudMediaStorageService.isRemoteHttpUrl(it) && ProfilePhotoAudit.isRenderablePublicProfilePhoto(it) }
+            .filter { ProfilePhotoAudit.isRenderablePublicProfilePhoto(it) && (CloudMediaStorageService.isRemoteHttpUrl(it) || it.length <= 920_000) }
             .distinct()
             .take(1)
 
-        var docPath = "publicProfiles"
         return try {
             val uid = requireUserId()
-            val publicRef = db.collection("publicProfiles").document(uid)
-            docPath = publicRef.path
-            val publicSnap = publicRef.get().await()
-            val existingPublic = publicSnap.toObjectSafe<PublicProfile>()
+            val mePair = d1Api.getMyProfileAndPreferences().getOrThrow()
+            val existingPublic = mePair.first
 
             if (existingPublic == null) {
-                // Distinguish "the document is genuinely missing" from "this snapshot could not be
-                // read". Rewriting an existing profile from defaults would erase bio, gender,
-                // verification and the saved picture.
-                val serverSnap = runCatching {
-                    publicRef.get(Source.SERVER).await()
-                }.getOrNull()
-                if (serverSnap?.exists() == true) {
-                    return Result.failure(
-                        IllegalStateException(
-                            "Could not load your saved profile. Please reopen Kindred and try again."
-                        )
-                    )
-                }
                 val safeFallbackName = displayName?.trim()?.take(40)?.takeIf { it.length >= 2 }
                     ?: fallbackDisplayName?.trim()?.take(40)?.takeIf { it.length >= 2 }
                     ?: "Kindred Member"
@@ -1644,8 +1232,6 @@ class KindredRepository(
                     age = computedAge?.coerceIn(18, 99) ?: 18,
                     gender = UsernameUtils.normalizeGender(gender, "Woman"),
                     bio = cleanBio,
-                    cityLabel = cityLabel?.trim()?.take(80).orEmpty().ifBlank { "San Francisco" },
-                    country = country?.trim()?.take(80).orEmpty().ifBlank { "United States" },
                     latitude = 37.7749,
                     longitude = -122.4194,
                     interests = cleanInterests,
@@ -1665,27 +1251,16 @@ class KindredRepository(
                 )
             }
 
-            val preEval = UsernameUtils.evaluateChange(
+            val eval = UsernameUtils.evaluateChange(
                 rawUsername = username ?: existingPublic.username,
                 existingUsername = existingPublic.username,
                 existingMonth = existingPublic.usernameChangeMonth,
                 existingCount = existingPublic.usernameChangesInMonth
             ).getOrElse { return Result.failure(it) }
 
-            if (preEval.normalizedUsername.isNotBlank() &&
-                preEval.normalizedUsername != UsernameUtils.normalize(existingPublic.username) &&
-                isUsernameTakenInPublicProfiles(preEval.normalizedUsername, uid)
-            ) {
-                return Result.failure(
-                    IllegalStateException("That username is already taken. Please choose another.")
-                )
-            }
-
             var savedPhotoUrls: List<String> = emptyList()
             var savedPhotoPaths: List<String> = emptyList()
             val outcome = withTimeout(CloudMediaStorageService.UPLOAD_TIMEOUT_MS) {
-                // An empty photo list only clears the picture when the user explicitly removed it.
-                // Any other empty input (unresolved profile, transient failure) keeps the saved URL.
                 val photosForSave = if (clearProfilePhoto) {
                     candidatePhotos
                 } else {
@@ -1701,142 +1276,65 @@ class KindredRepository(
                 val cleanPhotoPaths = uploadedPhotos.storagePaths
                 savedPhotoUrls = cleanPhotos
                 savedPhotoPaths = cleanPhotoPaths
-                var mergeForVerification: ProfileContentMerge.Resolved? = null
 
-                db.runTransaction { tx ->
-                    val txSnap = tx.get(publicRef)
-                    val latestPublic = txSnap.toObjectSafe<PublicProfile>() ?: existingPublic
+                val merge = ProfileContentMerge.resolve(
+                    latest = existingPublic,
+                    displayName = displayName,
+                    gender = gender,
+                    computedAge = computedAge,
+                    dateOfBirth = dateOfBirth,
+                    bio = cleanBio,
+                    interests = cleanInterests,
+                    pronouns = pronouns,
+                    profileLink = profileLink,
+                    incomingPhotos = cleanPhotos,
+                    incomingPhotoPaths = cleanPhotoPaths,
+                    clearProfilePhoto = clearProfilePhoto,
+                    username = eval.normalizedUsername,
+                    usernameChangeMonth = eval.nextMonthKey,
+                    usernameChangesInMonth = eval.nextChangesInMonth
+                )
 
-                    val eval = UsernameUtils.evaluateChange(
-                        rawUsername = username ?: latestPublic.username,
-                        existingUsername = latestPublic.username,
-                        existingMonth = latestPublic.usernameChangeMonth,
-                        existingCount = latestPublic.usernameChangesInMonth
-                    ).getOrThrow()
+                profileFieldError(merge.firestoreFields)?.let { throw IllegalArgumentException(it) }
 
-                    val nextUsername = eval.normalizedUsername
-                    val oldUsernameKey = UsernameUtils.normalize(latestPublic.username)
-
-                    val newClaimRef = if (nextUsername.isNotBlank()) {
-                        db.collection("usernames").document(nextUsername)
-                    } else null
-                    val newClaimSnap = newClaimRef?.let { tx.get(it) }
-                    if (newClaimSnap != null && newClaimSnap.exists()) {
-                        val ownerUid = newClaimSnap.getString("userId")
-                        if (!ownerUid.isNullOrBlank() && ownerUid != uid) {
-                            throw IllegalStateException("That username is already taken. Please choose another.")
-                        }
-                    }
-
-                    val oldClaimRef = if (oldUsernameKey.isNotBlank() && oldUsernameKey != nextUsername) {
-                        db.collection("usernames").document(oldUsernameKey)
-                    } else null
-                    val oldClaimSnap = oldClaimRef?.let { tx.get(it) }
-
-                    // Resolve every field from the freshest snapshot plus only the edits supplied.
-                    // Unedited fields keep their stored value, the active picture is only replaced
-                    // or explicitly removed, and verification fields are never touched.
-                    val merge = ProfileContentMerge.resolve(
-                        latest = latestPublic,
-                        displayName = displayName,
-                        gender = gender,
-                        computedAge = computedAge,
-                        dateOfBirth = dateOfBirth,
-                        bio = cleanBio,
-                        cityLabel = cityLabel,
-                        country = country,
-                        interests = cleanInterests,
-                        pronouns = pronouns,
-                        profileLink = profileLink,
-                        incomingPhotos = cleanPhotos,
-                        incomingPhotoPaths = cleanPhotoPaths,
-                        clearProfilePhoto = clearProfilePhoto,
-                        username = nextUsername,
-                        usernameChangeMonth = eval.nextMonthKey,
-                        usernameChangesInMonth = eval.nextChangesInMonth
-                    )
-                    val updatePublic = merge.firestoreFields.toMutableMap()
-                    if (pageInfo != null) {
-                        updatePublic["pageInfo"] = pageInfo.trim().take(100)
-                    }
-                    if (category != null) {
-                        updatePublic["category"] = category.trim().take(60)
-                    }
-
-                    profileFieldError(updatePublic)?.let { throw IllegalArgumentException(it) }
-
-                    val geohash = latestPublic.geohash.ifBlank {
-                        GeoHashUtils.encode(
-                            latestPublic.coarseLatitude,
-                            latestPublic.coarseLongitude,
-                            precision = 7
-                        )
-                    }
-
-                    tx.update(publicRef, updatePublic)
-
-                    if (newClaimRef != null) {
-                        val claimPayload = mapOf(
-                            "userId" to uid,
-                            "username" to nextUsername,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                        if (newClaimSnap != null && newClaimSnap.exists()) {
-                            tx.update(newClaimRef, claimPayload)
-                        } else {
-                            tx.set(newClaimRef, claimPayload)
-                        }
-                    }
-
-                    if (oldClaimRef != null && oldClaimSnap != null && oldClaimSnap.exists() &&
-                        oldClaimSnap.getString("userId") == uid
-                    ) {
-                        tx.delete(oldClaimRef)
-                    }
-
-                    val geoProfilePayload = buildGeoCellPayload(
-                        uid = uid,
-                        displayName = merge.displayName,
-                        age = merge.age,
-                        gender = merge.gender,
-                        bio = merge.bio,
-                        cityLabel = merge.cityLabel,
-                        country = merge.country,
-                        coarseLat = latestPublic.coarseLatitude,
-                        coarseLng = latestPublic.coarseLongitude,
-                        interests = merge.interests,
-                        photoDataUrl = merge.effectivePhotoUrl,
-                        photoStoragePath = merge.effectivePhotoStoragePath,
-                        profilePhotos = merge.effectivePhotos,
-                        photoStoragePaths = merge.effectivePhotoStoragePaths,
-                        discoverable = latestPublic.discoverable,
-                        dateOfBirth = merge.dateOfBirth,
-                        profileCompleted = true,
-                        existingPublic = latestPublic
-                    )
-                    geoService.stageGeoCellIndexMutations(
-                        transaction = tx,
-                        userId = uid,
-                        geohash = geohash,
-                        discoverable = latestPublic.discoverable,
-                        previousGeoHash3 = latestPublic.geohash3,
-                        previousGeoHash4 = latestPublic.geohash4,
-                        baseProfileFields = geoProfilePayload,
-                        createMissingCells = true
-                    )
-                    mergeForVerification = merge
-                }.await()
-
-                // A commit alone is not proof: re-read the saved document and only report success
-                // once Firestore actually holds the new bio/gender/picture. A save that did not
-                // stick must surface as an error so the editor can retry.
-                mergeForVerification?.let { merge ->
-                    verifyProfileContentPersisted(
-                        uid = uid,
-                        merge = merge,
-                        keepPhotoMustRemain = !existingPublic.photoDataUrl.isNullOrBlank()
-                    )
+                val payload = JSONObject().apply {
+                    put("displayName", merge.displayName)
+                    put("age", merge.age)
+                    put("gender", merge.gender)
+                    put("bio", merge.bio)
+                    put("dateOfBirth", merge.dateOfBirth)
+                    put("interests", JSONArray(merge.interests))
+                    put("pronouns", merge.pronouns)
+                    put("profileLink", merge.profileLink)
+                    put("username", eval.normalizedUsername)
+                    put("profilePhotos", JSONArray(merge.effectivePhotos))
+                    put("photoStoragePaths", JSONArray(merge.effectivePhotoStoragePaths))
+                    put("profileCompleted", true)
+                    if (pageInfo != null) put("pageInfo", pageInfo.trim().take(100))
+                    if (category != null) put("category", category.trim().take(60))
                 }
+
+                val updatedProfile = d1Api.upsertMyProfile(payload).getOrThrow()
+                if (updatedProfile == null) {
+                    throw IllegalStateException("Your profile changes could not be confirmed by Cloudflare D1.")
+                }
+                val confirmed = ProfileWriteVerification.isConfirmed(
+                    merge = merge,
+                    saved = ProfileWriteVerification.SavedProfile(
+                        displayName = updatedProfile.displayName,
+                        gender = updatedProfile.gender,
+                        bio = updatedProfile.bio,
+                        photoDataUrl = updatedProfile.photoDataUrl
+                    ),
+                    keepPhotoMustRemain = !clearProfilePhoto && !existingPublic.photoDataUrl.isNullOrBlank()
+                )
+                if (!confirmed) {
+                    throw IllegalStateException("Your profile changes could not be saved. Please try again.")
+                }
+
+                cacheMyProfileSnapshot(uid, updatedProfile, mePair.second)
+                profileTrigger.update { it + 1L }
+                discoveryTrigger.update { it + 1L }
                 Result.success(Unit)
             }
             if (outcome.isSuccess && savedPhotoUrls.isNotEmpty()) {
@@ -1847,7 +1345,6 @@ class KindredRepository(
                     newStoragePaths = savedPhotoPaths
                 )
             } else if (outcome.isSuccess && clearProfilePhoto) {
-                // The user explicitly removed the picture: clean up the object it referenced.
                 ProfilePhotoAudit.activeStoragePath(existingPublic)?.let { removedPath ->
                     runCatching { cloudStorage.deleteFileIfOwned(removedPath) }
                 }
@@ -1855,7 +1352,7 @@ class KindredRepository(
             outcome
         } catch (e: TimeoutCancellationException) {
             val msg = CloudMediaStorageService.formatUploadError(e)
-            Log.e(CloudMediaStorageService.TAG, "updateProfileContent timed out for $docPath", e)
+            Log.e(CloudMediaStorageService.TAG, "updateProfileContent timed out", e)
             Result.failure(IOException(msg, e))
         } catch (e: CancellationException) {
             throw e
@@ -1867,10 +1364,10 @@ class KindredRepository(
             val msg = CloudMediaStorageService.formatUploadError(
                 e,
                 operation = "profile update",
-                documentPath = docPath
+                documentPath = "/api/v1/profile/me"
             )
-            Log.e(CloudMediaStorageService.TAG, "updateProfileContent failed for $docPath: $msg", e)
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Log.e(CloudMediaStorageService.TAG, "updateProfileContent failed: $msg", e)
+            handleD1Error(e, OperationType.UPDATE, "/api/v1/profile/me")
             Result.failure(IllegalStateException(msg, e))
         }
     }
@@ -1881,37 +1378,30 @@ class KindredRepository(
         maxAgePref: Int,
         maxDistanceKm: Int
     ): Result<Unit> {
-        var docPath = "users"
         return try {
             val uid = requireUserId()
-            val ref = db.collection("users").document(uid)
-            docPath = ref.path
             val safeMin = minAgePref.coerceIn(18, 99)
             val safeMax = maxAgePref.coerceIn(safeMin, 99)
             val safeDist = maxDistanceKm.coerceIn(5, 500)
-            ref.update(
-                mapOf(
-                    "interestedIn" to interestedIn,
-                    "minAgePref" to safeMin.toLong(),
-                    "maxAgePref" to safeMax.toLong(),
-                    "maxDistanceKm" to safeDist.toLong(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val updated = d1Api.upsertMyProfile(
+                JSONObject()
+                    .put("interestedIn", interestedIn)
+                    .put("minAge", safeMin)
+                    .put("maxAge", safeMax)
+                    .put("maxDistanceKm", safeDist)
+            ).getOrThrow()
+            cacheMyProfileSnapshot(uid, updated, null)
+            profileTrigger.update { it + 1L }
+            discoveryTrigger.update { it + 1L }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            handleD1Error(e, OperationType.UPDATE, "/api/v1/profile/me")
             Result.failure(e)
         }
     }
 
-    /**
-     * Persists dating preferences (interestedIn, age range, radius) in /users/{uid}
-     * (creating the private user document if needed) and optionally updates gender & discoverable
-     * visibility atomically across /publicProfiles/{uid} and /geoCells/{cellId}/profiles/{uid}.
-     */
     suspend fun saveSettingsPreferences(
         email: String?,
         interestedIn: String,
@@ -1921,162 +1411,47 @@ class KindredRepository(
         myGender: String? = null,
         discoverable: Boolean? = null
     ): Result<Unit> {
-        var docPath = "users"
         return try {
             val uid = requireUserId()
-            val privateRef = db.collection("users").document(uid)
-            val publicRef = db.collection("publicProfiles").document(uid)
-            docPath = privateRef.path
-
             val safeMin = minAgePref.coerceIn(18, 99)
             val safeMax = maxAgePref.coerceIn(safeMin, 99)
             val safeDist = maxDistanceKm.coerceIn(5, 500)
-
-            val privateExists = privateRef.get().await().exists()
-            val publicSnap = publicRef.get().await()
-            val existingPublic = publicSnap.toObjectSafe<PublicProfile>()
-
-            val batch = db.batch()
-            if (privateExists) {
-                val updatePrivate = mutableMapOf<String, Any>(
-                    "interestedIn" to interestedIn,
-                    "minAgePref" to safeMin.toLong(),
-                    "maxAgePref" to safeMax.toLong(),
-                    "maxDistanceKm" to safeDist.toLong(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                if (!email.isNullOrBlank()) {
-                    updatePrivate["email"] = email.take(200)
-                }
-                batch.update(privateRef, updatePrivate)
-            } else {
-                val createPrivate = mutableMapOf<String, Any>(
-                    "userId" to uid,
-                    "interestedIn" to interestedIn,
-                    "minAgePref" to safeMin.toLong(),
-                    "maxAgePref" to safeMax.toLong(),
-                    "maxDistanceKm" to safeDist.toLong(),
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                if (!email.isNullOrBlank()) {
-                    createPrivate["email"] = email.take(200)
-                }
-                batch.set(privateRef, createPrivate)
+            val payload = JSONObject().apply {
+                put("interestedIn", interestedIn)
+                put("minAge", safeMin)
+                put("maxAge", safeMax)
+                put("maxDistanceKm", safeDist)
+                if (!email.isNullOrBlank()) put("email", email.take(200))
+                if (myGender != null) put("gender", myGender)
+                if (discoverable != null) put("discoverable", discoverable)
             }
-
-            if (existingPublic != null && (myGender != null || discoverable != null)) {
-                val nextGender = myGender ?: existingPublic.gender
-                val nextDiscoverable = discoverable ?: existingPublic.discoverable
-                if (nextGender != existingPublic.gender || nextDiscoverable != existingPublic.discoverable) {
-                    docPath = publicRef.path
-                    batch.update(
-                        publicRef,
-                        mapOf(
-                            "gender" to nextGender,
-                            "discoverable" to nextDiscoverable,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                    val geohash = existingPublic.geohash.ifBlank {
-                        GeoHashUtils.encode(
-                            existingPublic.coarseLatitude,
-                            existingPublic.coarseLongitude,
-                            precision = 7
-                        )
-                    }
-                    val geoProfilePayload = buildGeoCellPayload(
-                        uid = uid,
-                        displayName = existingPublic.displayName,
-                        age = existingPublic.age,
-                        gender = nextGender,
-                        bio = existingPublic.bio,
-                        cityLabel = existingPublic.cityLabel,
-                        country = existingPublic.country,
-                        coarseLat = existingPublic.coarseLatitude,
-                        coarseLng = existingPublic.coarseLongitude,
-                        interests = existingPublic.interests,
-                        photoDataUrl = existingPublic.photoDataUrl,
-                        profilePhotos = existingPublic.profilePhotos,
-                        discoverable = nextDiscoverable,
-                        existingPublic = existingPublic
-                    )
-                    geoService.stageGeoCellIndexMutations(
-                        batch = batch,
-                        userId = uid,
-                        geohash = geohash,
-                        discoverable = nextDiscoverable,
-                        previousGeoHash3 = existingPublic.geohash3,
-                        previousGeoHash4 = existingPublic.geohash4,
-                        baseProfileFields = geoProfilePayload,
-                        createMissingCells = true
-                    )
-                }
-            }
-
-            batch.commit().await()
+            val updated = d1Api.upsertMyProfile(payload).getOrThrow()
+            cacheMyProfileSnapshot(uid, updated, null)
+            profileTrigger.update { it + 1L }
+            discoveryTrigger.update { it + 1L }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docPath)
+            handleD1Error(e, OperationType.WRITE, "/api/v1/profile/me")
             Result.failure(e)
         }
     }
 
     suspend fun updateDiscoverable(discoverable: Boolean): Result<Unit> {
-        var docPath = "publicProfiles"
         return try {
             val uid = requireUserId()
-            val publicRef = db.collection("publicProfiles").document(uid)
-            docPath = publicRef.path
-            val publicSnap = publicRef.get().await()
-            val existingPublic = publicSnap.toObjectSafe<PublicProfile>() ?: return Result.success(Unit)
-
-            if (existingPublic.discoverable == discoverable) return Result.success(Unit)
-            val batch = db.batch()
-            batch.update(
-                publicRef,
-                mapOf(
-                    "discoverable" to discoverable,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
-            val geohash = existingPublic.geohash.ifBlank {
-                GeoHashUtils.encode(existingPublic.coarseLatitude, existingPublic.coarseLongitude, precision = 7)
-            }
-            val geoProfilePayload = buildGeoCellPayload(
-                uid = uid,
-                displayName = existingPublic.displayName,
-                age = existingPublic.age,
-                gender = existingPublic.gender,
-                bio = existingPublic.bio,
-                cityLabel = existingPublic.cityLabel,
-                country = existingPublic.country,
-                coarseLat = existingPublic.coarseLatitude,
-                coarseLng = existingPublic.coarseLongitude,
-                interests = existingPublic.interests,
-                photoDataUrl = existingPublic.photoDataUrl,
-                profilePhotos = existingPublic.profilePhotos,
-                discoverable = discoverable,
-                existingPublic = existingPublic
-            )
-            geoService.stageGeoCellIndexMutations(
-                batch = batch,
-                userId = uid,
-                geohash = geohash,
-                discoverable = discoverable,
-                previousGeoHash3 = existingPublic.geohash3,
-                previousGeoHash4 = existingPublic.geohash4,
-                baseProfileFields = geoProfilePayload,
-                createMissingCells = true
-            )
-            batch.commit().await()
+            val updated = d1Api.upsertMyProfile(
+                JSONObject().put("discoverable", discoverable)
+            ).getOrThrow()
+            cacheMyProfileSnapshot(uid, updated, null)
+            profileTrigger.update { it + 1L }
+            discoveryTrigger.update { it + 1L }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            handleD1Error(e, OperationType.UPDATE, "/api/v1/profile/me")
             Result.failure(e)
         }
     }
@@ -2084,342 +1459,109 @@ class KindredRepository(
     suspend fun updateLocationCoordinates(
         latitude: Double,
         longitude: Double,
-        cityLabel: String,
-        countryName: String = "",
         email: String? = null
     ): Result<Unit> {
-        var docPath = "users"
         return try {
             val uid = requireUserId()
-            val privateRef = db.collection("users").document(uid)
-            val publicRef = db.collection("publicProfiles").document(uid)
-            val privateExists = privateRef.get().await().exists()
-            val publicSnap = publicRef.get().await()
-            val publicExists = publicSnap.exists()
-            val existingPublic = publicSnap.toObjectSafe<PublicProfile>()
-
-            val cleanCity = cityLabel.trim().ifBlank { "Nearby" }.take(80)
-            val cleanCountry = countryName.trim().take(80).ifBlank { existingPublic?.country.orEmpty() }
             val safeLat = latitude.coerceIn(-90.0, 90.0)
             val safeLng = longitude.coerceIn(-180.0, 180.0)
             val coarseLat = LocationAndGeoHelper.roundToCoarse(safeLat)
             val coarseLng = LocationAndGeoHelper.roundToCoarse(safeLng)
             val geohash = GeoHashUtils.encode(coarseLat, coarseLng, precision = 7)
-            val geohash3 = geohash.take(3)
-            val geohash4 = geohash.take(4)
-
-            val batch = db.batch()
-            docPath = privateRef.path
-            if (privateExists) {
-                batch.update(
-                    privateRef,
-                    mapOf(
-                        "exactLatitude" to safeLat,
-                        "exactLongitude" to safeLng,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-            } else {
-                val createPrivate = mutableMapOf<String, Any>(
-                    "userId" to uid,
-                    "interestedIn" to "Everyone",
-                    "minAgePref" to 20L,
-                    "maxAgePref" to 45L,
-                    "maxDistanceKm" to 100L,
-                    "exactLatitude" to safeLat,
-                    "exactLongitude" to safeLng,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                if (!email.isNullOrBlank()) {
-                    createPrivate["email"] = email.take(200)
-                }
-                batch.set(privateRef, createPrivate)
+            val payload = JSONObject().apply {
+                put("latitude", safeLat)
+                put("longitude", safeLng)
+                put("geohash", geohash)
+                if (!email.isNullOrBlank()) put("email", email.take(200))
             }
-            if (publicExists && existingPublic != null) {
-                docPath = publicRef.path
-                batch.update(
-                    publicRef,
-                    mapOf(
-                        "cityLabel" to cleanCity,
-                        "country" to cleanCountry,
-                        "coarseLatitude" to coarseLat,
-                        "coarseLongitude" to coarseLng,
-                        "geohash" to geohash,
-                        "geohash3" to geohash3,
-                        "geohash4" to geohash4,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-
-                val geoProfilePayload = buildGeoCellPayload(
-                    uid = uid,
-                    displayName = existingPublic.displayName,
-                    age = existingPublic.age,
-                    gender = existingPublic.gender,
-                    bio = existingPublic.bio,
-                    cityLabel = cleanCity,
-                    country = cleanCountry,
-                    coarseLat = coarseLat,
-                    coarseLng = coarseLng,
-                    interests = existingPublic.interests,
-                    photoDataUrl = existingPublic.photoDataUrl,
-                    profilePhotos = existingPublic.profilePhotos,
-                    discoverable = existingPublic.discoverable,
-                    existingPublic = existingPublic
-                )
-                geoService.stageGeoCellIndexMutations(
-                    batch = batch,
-                    userId = uid,
-                    geohash = geohash,
-                    discoverable = existingPublic.discoverable,
-                    previousGeoHash3 = existingPublic.geohash3,
-                    previousGeoHash4 = existingPublic.geohash4,
-                    baseProfileFields = geoProfilePayload,
-                    createMissingCells = true
-                )
-            }
-            batch.commit().await()
+            val updated = d1Api.upsertMyProfile(payload).getOrThrow()
+            cacheMyProfileSnapshot(uid, updated, null)
+            profileTrigger.update { it + 1L }
+            discoveryTrigger.update { it + 1L }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            handleD1Error(e, OperationType.UPDATE, "/api/v1/profile/me")
             Result.failure(e)
         }
     }
 
     suspend fun recordSwipe(targetUserId: String, direction: String): Result<String?> {
-        var docPath = "swipes"
         return try {
             val uid = requireUserId()
             require(targetUserId.isNotBlank() && targetUserId != uid) {
                 "Invalid target user for swipe."
             }
-            require(direction == "LIKE" || direction == "PASS") {
+            require(direction == "LIKE" || direction == "PASS" || direction == "SUPER") {
                 "Invalid swipe direction."
             }
-
-            val swipeId = "${uid}_${targetUserId}"
-            val swipeRef = db.collection("swipes").document(swipeId)
-            docPath = swipeRef.path
-
-            val blockedByMe = db.collection("blocks")
-                .whereEqualTo("blockerUid", uid)
-                .get()
-                .await()
-                .documents
-                .any { it.getString("blockedUid") == targetUserId }
-            val blockedMe = db.collection("blocks")
-                .whereEqualTo("blockedUid", uid)
-                .get()
-                .await()
-                .documents
-                .any { it.getString("blockerUid") == targetUserId }
-            if (blockedByMe || blockedMe) {
-                return Result.failure(IllegalStateException("This profile cannot be matched because a block is active."))
+            val liked = direction == "LIKE" || direction == "SUPER"
+            val superLike = direction == "SUPER"
+            val (matched, matchId) = d1Api.recordSwipe(targetUserId, liked = liked, superLike = superLike).getOrThrow()
+            swipesTrigger.update { it + 1L }
+            if (matched && !matchId.isNullOrBlank()) {
+                matchesTrigger.update { it + 1L }
+                Result.success(matchId)
+            } else {
+                Result.success(null)
             }
-
-            // /swipes/{swipeId} has `allow update: if false;` in firestore.rules, so check if already recorded
-            val alreadySwipedDoc = db.collection("swipes")
-                .whereEqualTo("fromUserId", uid)
-                .get()
-                .await()
-                .documents
-                .firstOrNull { it.getString("toUserId") == targetUserId }
-
-            if (alreadySwipedDoc != null) {
-                val recordedDirection = alreadySwipedDoc.getString("direction")
-                if (direction == "LIKE" && recordedDirection == "LIKE") {
-                    val incomingLikes = db.collection("swipes")
-                        .whereEqualTo("toUserId", uid)
-                        .get()
-                        .await()
-                    val mutualLikeExists = incomingLikes.documents.any { doc ->
-                        doc.getString("fromUserId") == targetUserId &&
-                            doc.getString("direction") == "LIKE"
-                    }
-                    if (mutualLikeExists) {
-                        val sortedParticipants = listOf(uid, targetUserId).sorted()
-                        val matchId = "${sortedParticipants[0]}_${sortedParticipants[1]}"
-                        val matchRef = db.collection("matches").document(matchId)
-                        val existingMatch = db.collection("matches")
-                            .whereArrayContains("participantUids", uid)
-                            .get()
-                            .await()
-                            .documents
-                            .any { it.id == matchId }
-                        if (!existingMatch) {
-                            docPath = matchRef.path
-                            matchRef.set(
-                                mapOf(
-                                    "participantUids" to sortedParticipants,
-                                    "createdBy" to uid,
-                                    "createdAt" to FieldValue.serverTimestamp(),
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                )
-                            ).await()
-                        }
-                        return Result.success(matchId)
-                    }
-                }
-                return Result.success(null)
-            }
-
-            val swipePayload = mapOf(
-                "fromUserId" to uid,
-                "toUserId" to targetUserId,
-                "direction" to direction,
-                "createdAt" to FieldValue.serverTimestamp()
-            )
-
-            if (direction == "LIKE") {
-                val incomingLikes = db.collection("swipes")
-                    .whereEqualTo("toUserId", uid)
-                    .get()
-                    .await()
-                val mutualLikeExists = incomingLikes.documents.any { doc ->
-                    doc.getString("fromUserId") == targetUserId &&
-                        doc.getString("direction") == "LIKE"
-                }
-
-                if (mutualLikeExists) {
-                    val sortedParticipants = listOf(uid, targetUserId).sorted()
-                    val matchId = "${sortedParticipants[0]}_${sortedParticipants[1]}"
-                    val matchRef = db.collection("matches").document(matchId)
-                    val existingMatch = db.collection("matches")
-                        .whereArrayContains("participantUids", uid)
-                        .get()
-                        .await()
-                        .documents
-                        .any { it.id == matchId }
-
-                    if (existingMatch) {
-                        swipeRef.set(swipePayload).await()
-                        return Result.success(matchId)
-                    }
-
-                    docPath = matchRef.path
-                    val batch = db.batch()
-                    batch.set(swipeRef, swipePayload)
-                    batch.set(
-                        matchRef,
-                        mapOf(
-                            "participantUids" to sortedParticipants,
-                            "createdBy" to uid,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                    batch.commit().await()
-                    return Result.success(matchId)
-                }
-            }
-
-            swipeRef.set(swipePayload).await()
-            Result.success(null)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
+            handleD1Error(e, OperationType.CREATE, "/api/v1/discovery/swipe")
             Result.failure(e)
         }
     }
 
-    /**
-     * Opens an existing match/direct conversation with [targetUserId] or creates a new DIRECT
-     * conversation document in /matches/{minUid_maxUid}.
-     */
-    suspend fun createOrOpenDirectMatch(targetUserId: String): Result<String> {
-        var docPath = "matches"
+    suspend fun createOrOpenDirectMatch(targetUserId: String, partnerName: String = ""): Result<String> {
         return try {
             val uid = requireUserId()
             require(targetUserId.isNotBlank() && targetUserId != uid) {
                 "Invalid target profile."
             }
-
-            val sortedParticipants = listOf(uid, targetUserId).sorted()
-            val matchId = "${sortedParticipants[0]}_${sortedParticipants[1]}"
-
-            val existingMatch = db.collection("matches")
-                .whereArrayContains("participantUids", uid)
-                .get()
-                .await()
-                .documents
-                .any { it.id == matchId }
-            if (existingMatch) {
-                return Result.success(matchId)
-            }
-
-            val blockedByMe = db.collection("blocks")
-                .whereEqualTo("blockerUid", uid)
-                .get()
-                .await()
-                .documents
-                .any { it.getString("blockedUid") == targetUserId }
-            val blockedMe = db.collection("blocks")
-                .whereEqualTo("blockedUid", uid)
-                .get()
-                .await()
-                .documents
-                .any { it.getString("blockerUid") == targetUserId }
-            if (blockedByMe || blockedMe) {
-                return Result.failure(IllegalStateException("Messaging is unavailable because a block is active."))
-            }
-
-            val myPublicSnap = db.collection("publicProfiles").document(uid).get().await()
-            if (!myPublicSnap.exists()) {
-                return Result.failure(
-                    IllegalStateException("Save your profile in the Profile tab before messaging members directly.")
-                )
-            }
-            val targetPublicSnap = db.collection("publicProfiles").document(targetUserId).get().await()
-            if (!targetPublicSnap.exists()) {
-                return Result.failure(
-                    IllegalStateException("Recipient profile is not available yet.")
-                )
-            }
-
-            val matchRef = db.collection("matches").document(matchId)
-            if (matchRef.get().await().exists()) {
-                return Result.success(matchId)
-            }
-            docPath = matchRef.path
-            matchRef.set(
-                mapOf(
-                    "participantUids" to sortedParticipants,
-                    "createdBy" to uid,
-                    "conversationType" to "DIRECT",
-                    "lastMessageReadByUids" to listOf(uid),
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(matchId)
+            val conversation = d1Api.ensureDirectConversation(targetUserId, partnerName).getOrThrow()
+            matchesTrigger.update { it + 1L }
+            Result.success(conversation.id)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
+            handleD1Error(e, OperationType.CREATE, "/api/v1/conversations/direct")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createGroupConversation(
+        title: String,
+        memberUids: List<String>,
+        avatarUrl: String? = null
+    ): Result<MatchRecord> {
+        return try {
+            requireUserId()
+            val conversation = d1Api.createGroupConversation(title, memberUids, avatarUrl).getOrThrow()
+            matchesTrigger.update { it + 1L }
+            Result.success(conversation)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleD1Error(e, OperationType.CREATE, "/api/v1/conversations/group")
             Result.failure(e)
         }
     }
 
     suspend fun deleteSwipe(targetUserId: String): Result<Unit> {
-        var docPath = "swipes"
         return try {
             val uid = requireUserId()
             require(targetUserId.isNotBlank() && targetUserId != uid) {
                 "Invalid target user to undo swipe."
             }
-            val swipeId = "${uid}_${targetUserId}"
-            val swipeRef = db.collection("swipes").document(swipeId)
-            docPath = swipeRef.path
-            swipeRef.delete().await()
+            d1Api.deleteSwipe(targetUserId).getOrThrow()
+            swipesTrigger.update { it + 1L }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docPath)
+            handleD1Error(e, OperationType.DELETE, "/api/v1/discovery/swipe/$targetUserId")
             Result.failure(e)
         }
     }
@@ -2445,17 +1587,19 @@ class KindredRepository(
         storyPreviewCaption: String? = null,
         onProgress: (Float) -> Unit = {}
     ): Result<Unit> {
-        val allowedType = when (messageType) {
-            "PHOTO", "VIDEO", "VOICE", "GIF", "CALL" -> messageType
+        val allowedType = when (messageType.uppercase()) {
+            "PHOTO", "IMAGE", "VIDEO", "VOICE", "GIF", "CALL", "GIFT" -> messageType.uppercase()
             else -> "TEXT"
         }
         val cleanText = text.trim().take(1000)
         val cleanMedia = (preparedVideo?.inlineDataUrl ?: mediaDataUrl)?.trim()?.takeIf { it.isNotBlank() }
         val cleanGif = mediaGifId?.trim()?.take(300)?.takeIf { it.isNotBlank() }
-        if (cleanText.isEmpty() && allowedType !in setOf("PHOTO", "VIDEO", "VOICE", "GIF")) {
+        if (cleanText.isEmpty() && allowedType !in setOf("PHOTO", "IMAGE", "VIDEO", "VOICE", "GIF")) {
             return Result.failure(IllegalArgumentException("Message must be between 1 and 1000 characters."))
         }
-        if (preparedVideo == null && cleanMedia != null && !cleanMedia.startsWith("file://") && cleanMedia.length > 920_000) {
+        if (preparedVideo == null && cleanMedia != null && !cleanMedia.startsWith("file://") &&
+            !CloudMediaStorageService.isRemoteHttpUrl(cleanMedia) && cleanMedia.length > 920_000
+        ) {
             return Result.failure(IllegalArgumentException("Photo or voice attachment exceeds upload limit."))
         }
         val effectiveDurationSec = preparedVideo?.durationSec ?: mediaDurationSec.coerceAtLeast(0L)
@@ -2465,240 +1609,168 @@ class KindredRepository(
         } else {
             null
         }
-        val previewText = when {
-            viewOnce && allowedType == "PHOTO" -> "⏱️ View-once photo"
-            viewOnce && allowedType == "VOICE" -> "⏱️ View-once voice note"
-            allowedType == "PHOTO" -> cleanText.ifBlank { "📷 Photo" }
-            allowedType == "VIDEO" -> cleanText.ifBlank {
-                if (effectiveDurationSec > 0L) "🎥 Video (${VideoClipHelper.formatDurationLabel(effectiveDurationSec)})" else "🎥 Video"
-            }
-            allowedType == "VOICE" -> "🎙️ Voice note (${effectiveDurationSec.coerceAtLeast(1L)}s)"
-            allowedType == "GIF" -> cleanText.ifBlank { "🎞️ Sent a GIF" }
-            else -> cleanText
-        }.take(300)
 
-        var docPath = "matches/$matchId/messages"
+        val opPath = "/api/v1/conversations/$matchId/messages"
         return try {
             val uid = requireUserId()
             val sortedParticipants = participantUids.distinct().sorted()
-            require(sortedParticipants.size == 2 && uid in sortedParticipants) {
+            require(sortedParticipants.size >= 2 && uid in sortedParticipants) {
                 "You are not a participant in this conversation."
             }
-            val matchRef = db.collection("matches").document(matchId)
-            val msgRef = matchRef.collection("messages").document()
-            docPath = msgRef.path
+
+            // Generate stable message UUID BEFORE uploading any media to Cloudflare R2
+            val messageId = UUID.randomUUID().toString()
 
             withTimeout(CloudMediaStorageService.UPLOAD_TIMEOUT_MS) {
-                val payload = mutableMapOf<String, Any>(
-                    "matchId" to matchId,
-                    "senderId" to uid,
-                    "participantUids" to sortedParticipants,
-                    "text" to cleanText,
-                    "messageType" to allowedType,
-                    "readByUids" to listOf(uid),
-                    "disappearingSeconds" to safeDisappearSec,
-                    "viewOnce" to viewOnce,
-                    "openedByRecipient" to false,
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
+                val payload = JSONObject().apply {
+                    put("messageId", messageId)
+                    put("messageType", allowedType)
+                    put("text", cleanText)
+                    put("disappearingSeconds", safeDisappearSec)
+                    put("viewOnce", viewOnce)
+                    if (expiresAtMs != null) put("expiresAtMs", expiresAtMs)
+                    if (cleanGif != null) put("mediaGifId", cleanGif)
+                    if (effectiveDurationSec > 0L) put("mediaDurationSec", effectiveDurationSec)
+                }
+
                 if (preparedVideo != null) {
                     val videoRemotePath = CloudMediaStorageService.buildUserPath(
                         uid = uid,
                         category = "chat_media/$matchId",
-                        fileName = "${msgRef.id}.mp4"
+                        fileName = "$messageId.mp4"
                     )
-                    val uploadResult = cloudStorage.uploadFileWithMeta(
+                    val videoMeta = cloudStorage.uploadFileWithMeta(
                         file = preparedVideo.localCachedFile,
                         remotePath = videoRemotePath,
                         contentType = preparedVideo.mimeType,
                         participantUids = sortedParticipants,
                         onProgress = { p -> onProgress((p * 0.85f).coerceIn(0f, 0.85f)) }
-                    )
-                    var videoChunkCount = 0L
-                    uploadResult.fold(
-                        onSuccess = { meta ->
-                            payload["mediaDataUrl"] = meta.downloadUrl
-                            if (meta.storagePath.startsWith("users/")) {
-                                payload["mediaStoragePath"] = meta.storagePath
-                            }
-                        },
-                        onFailure = { err ->
-                            // Never store chat video as base64 chunks in Firestore: it burns read/write quota.
-                            throw err
-                        }
-                    )
+                    ).getOrThrow()
+
+                    if (!CloudMediaStorageService.isRemoteHttpUrl(videoMeta.downloadUrl)) {
+                        throw IllegalStateException("Cloudflare R2 video upload did not return a valid URL.")
+                    }
+                    payload.put("mediaUrl", videoMeta.downloadUrl.take(2048))
+                    if (KindredMediaConfig.isValidStoragePath(videoMeta.storagePath)) {
+                        payload.put("mediaStoragePath", videoMeta.storagePath)
+                    }
 
                     val rawThumb = preparedVideo.thumbnailDataUrl?.trim().orEmpty()
                     if (rawThumb.isNotBlank()) {
                         if (CloudMediaStorageService.isRemoteHttpUrl(rawThumb)) {
-                            payload["thumbnailDataUrl"] = rawThumb.take(2048)
+                            payload.put("thumbnailUrl", rawThumb.take(2048))
                         } else {
                             val thumbPath = CloudMediaStorageService.buildUserPath(
                                 uid = uid,
                                 category = "chat_media/$matchId",
-                                fileName = "${msgRef.id}_thumb.jpg"
+                                fileName = "${messageId}_thumb.jpg"
                             )
-                            val thumbRes = cloudStorage.ensureRemoteMediaUrlWithMeta(
+                            val thumbMeta = cloudStorage.ensureRemoteMediaUrlWithMeta(
                                 rawDataUrlOrRemoteUrl = rawThumb,
                                 remotePath = thumbPath,
                                 defaultContentType = "image/jpeg",
                                 participantUids = sortedParticipants,
                                 onProgress = { p -> onProgress((0.85f + p * 0.15f).coerceIn(0.85f, 1f)) }
-                            )
-                            thumbRes.fold(
-                                onSuccess = { thumbMeta ->
-                                    payload["thumbnailDataUrl"] = thumbMeta.downloadUrl.take(2048)
-                                    if (thumbMeta.storagePath.startsWith("users/")) {
-                                        payload["thumbnailStoragePath"] = thumbMeta.storagePath
-                                    }
-                                },
-                                onFailure = { err ->
-                                    if (!CloudMediaStorageService.isStorageUnavailableError(err)) {
-                                        throw err
-                                    }
-                                    val compactedThumb = MediaImageHelper.compactImageDataUrl(
-                                        rawThumb,
-                                        maxDim = 480,
-                                        maxRawBytes = 40_000
-                                    ).orEmpty()
-                                    if (compactedThumb.isNotBlank() && compactedThumb.length <= 180_000) {
-                                        payload["thumbnailDataUrl"] = compactedThumb
-                                    }
+                            ).getOrNull()
+                            if (thumbMeta != null && CloudMediaStorageService.isRemoteHttpUrl(thumbMeta.downloadUrl)) {
+                                payload.put("thumbnailUrl", thumbMeta.downloadUrl.take(2048))
+                                if (KindredMediaConfig.isValidStoragePath(thumbMeta.storagePath)) {
+                                    payload.put("thumbnailStoragePath", thumbMeta.storagePath)
                                 }
-                            )
+                            }
                         }
                     }
-                    payload["mediaMimeType"] = preparedVideo.mimeType.take(80)
-                    payload["mediaChunkCount"] = videoChunkCount
-                    payload["mediaByteSize"] = preparedVideo.sizeBytes.coerceAtLeast(0L)
+                    payload.put("mediaMimeType", preparedVideo.mimeType.take(80))
+                    payload.put("mediaByteSize", preparedVideo.sizeBytes.coerceAtLeast(0L))
                 } else if (cleanMedia != null) {
-                    var mediaStoragePath: String? = null
-                    val resolvedMedia = when (allowedType) {
+                    when (allowedType) {
                         "VOICE" -> {
                             val voicePath = CloudMediaStorageService.buildUserPath(
                                 uid = uid,
                                 category = "chat_media/$matchId",
-                                fileName = "${msgRef.id}.m4a"
+                                fileName = "$messageId.m4a"
                             )
-                            val uploaded = cloudStorage.ensureRemoteMediaUrlWithMeta(
+                            val meta = cloudStorage.ensureRemoteMediaUrlWithMeta(
                                 rawDataUrlOrRemoteUrl = cleanMedia,
                                 remotePath = voicePath,
                                 defaultContentType = "audio/mp4",
                                 participantUids = sortedParticipants,
                                 onProgress = onProgress
-                            )
-                            uploaded.fold(
-                                onSuccess = { meta ->
-                                    mediaStoragePath = meta.storagePath.takeIf { it.startsWith("users/") }
-                                    meta.downloadUrl
-                                },
-                                onFailure = { err ->
-                                    if (!CloudMediaStorageService.isStorageUnavailableError(err)) throw err
-                                    Log.w(
-                                        CloudMediaStorageService.TAG,
-                                        "Storage unavailable for voice note ($voicePath); falling back to inline audio",
-                                        err
-                                    )
-                                    if (cleanMedia.startsWith("file://")) {
-                                        CloudMediaStorageService.readLocalFileAsDataUrl(
-                                            file = File(cleanMedia.removePrefix("file://")),
-                                            mimeType = "audio/mp4"
-                                        )?.takeIf { it.length <= CloudMediaStorageService.MAX_INLINE_FIRESTORE_MEDIA_CHARS }
-                                            ?: throw IllegalStateException("Voice recording exceeds Firestore fallback size limit.", err)
-                                    } else {
-                                        cleanMedia.takeIf { it.length <= CloudMediaStorageService.MAX_INLINE_FIRESTORE_MEDIA_CHARS }
-                                            ?: throw IllegalStateException("Voice recording exceeds Firestore fallback size limit.", err)
-                                    }
-                                }
-                            )
+                            ).getOrThrow()
+                            if (!CloudMediaStorageService.isRemoteHttpUrl(meta.downloadUrl)) {
+                                throw IllegalStateException("Cloudflare R2 voice upload did not return a valid URL.")
+                            }
+                            payload.put("mediaUrl", meta.downloadUrl.take(2048))
+                            if (KindredMediaConfig.isValidStoragePath(meta.storagePath)) {
+                                payload.put("mediaStoragePath", meta.storagePath)
+                            }
+                            payload.put("mediaMimeType", "audio/mp4")
                         }
-                        "PHOTO" -> {
+                        "PHOTO", "IMAGE" -> {
                             val photoPath = CloudMediaStorageService.buildUserPath(
                                 uid = uid,
                                 category = "chat_media/$matchId",
-                                fileName = "${msgRef.id}.jpg"
+                                fileName = "$messageId.jpg"
                             )
-                            val uploaded = cloudStorage.ensureRemoteMediaUrlWithMeta(
+                            val meta = cloudStorage.ensureRemoteMediaUrlWithMeta(
                                 rawDataUrlOrRemoteUrl = cleanMedia,
                                 remotePath = photoPath,
                                 defaultContentType = "image/jpeg",
                                 participantUids = sortedParticipants,
                                 onProgress = onProgress
-                            )
-                            uploaded.fold(
-                                onSuccess = { meta ->
-                                    mediaStoragePath = meta.storagePath.takeIf { it.startsWith("users/") }
-                                    meta.downloadUrl
-                                },
-                                onFailure = { err ->
-                                    if (!CloudMediaStorageService.isStorageUnavailableError(err)) throw err
-                                    Log.w(
-                                        CloudMediaStorageService.TAG,
-                                        "Storage unavailable for chat photo ($photoPath); falling back to inline image",
-                                        err
-                                    )
-                                    MediaImageHelper.compactImageDataUrl(
-                                        rawUrl = cleanMedia,
-                                        maxDim = 1080,
-                                        maxRawBytes = 580_000,
-                                        maxDataUrlChars = CloudMediaStorageService.MAX_INLINE_FIRESTORE_MEDIA_CHARS
-                                    ) ?: throw IllegalStateException("Photo exceeds Firestore fallback limit.", err)
-                                }
-                            )
+                            ).getOrThrow()
+                            if (!CloudMediaStorageService.isRemoteHttpUrl(meta.downloadUrl)) {
+                                throw IllegalStateException("Cloudflare R2 image upload did not return a valid URL.")
+                            }
+                            payload.put("mediaUrl", meta.downloadUrl.take(2048))
+                            if (KindredMediaConfig.isValidStoragePath(meta.storagePath)) {
+                                payload.put("mediaStoragePath", meta.storagePath)
+                            }
+                            payload.put("mediaMimeType", "image/jpeg")
                         }
-                        else -> cleanMedia
-                    }
-                    payload["mediaDataUrl"] = resolvedMedia
-                    mediaStoragePath?.let { payload["mediaStoragePath"] = it }
-                }
-                if (cleanGif != null) payload["mediaGifId"] = cleanGif
-                if (effectiveDurationSec > 0L) payload["mediaDurationSec"] = effectiveDurationSec
-                if (expiresAtMs != null) payload["expiresAtMs"] = expiresAtMs
-                if (!storyId.isNullOrBlank()) {
-                    payload["storyId"] = storyId.take(128)
-                    payload["storyAuthorUid"] = storyAuthorUid.orEmpty().take(128)
-                    storyPreviewUrl?.takeIf { it.isNotBlank() }?.let { payload["storyPreviewUrl"] = it.take(2048) }
-                    storyPreviewCaption?.takeIf { it.isNotBlank() }?.let { payload["storyPreviewCaption"] = it.take(300) }
-                }
-                if (!replyToMessageId.isNullOrBlank()) {
-                    payload["replyToMessageId"] = replyToMessageId.take(128)
-                    if (!replyToSenderId.isNullOrBlank()) {
-                        payload["replyToSenderId"] = replyToSenderId.take(128)
-                    }
-                    if (!replyToText.isNullOrBlank()) {
-                        payload["replyToText"] = replyToText.take(300)
-                    }
-                    if (!replyToType.isNullOrBlank()) {
-                        payload["replyToType"] = replyToType.take(24)
+                        else -> {
+                            if (!CloudMediaStorageService.isRemoteHttpUrl(cleanMedia)) {
+                                throw IllegalArgumentException("Media attachments must be uploaded to Cloudflare R2 first.")
+                            }
+                            payload.put("mediaUrl", cleanMedia.take(2048))
+                        }
                     }
                 }
 
-                val batch = db.batch()
-                batch.set(msgRef, payload)
-                batch.update(
-                    matchRef,
-                    mapOf(
-                        "lastMessageText" to previewText,
-                        "lastMessageSenderId" to uid,
-                        "lastMessageAt" to FieldValue.serverTimestamp(),
-                        "lastMessageReadByUids" to listOf(uid),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-                batch.commit().await()
+                if (!storyId.isNullOrBlank()) {
+                    payload.put("storyId", storyId.take(128))
+                    payload.put("storyAuthorUid", storyAuthorUid.orEmpty().take(128))
+                    storyPreviewUrl?.takeIf { CloudMediaStorageService.isRemoteHttpUrl(it) }
+                        ?.let { payload.put("storyPreviewUrl", it.take(2048)) }
+                    storyPreviewCaption?.takeIf { it.isNotBlank() }
+                        ?.let { payload.put("storyPreviewCaption", it.take(300)) }
+                }
+                if (!replyToMessageId.isNullOrBlank()) {
+                    payload.put("replyToMessageId", replyToMessageId.take(128))
+                    replyToSenderId?.takeIf { it.isNotBlank() }?.let { payload.put("replyToSenderId", it.take(128)) }
+                    replyToText?.takeIf { it.isNotBlank() }?.let { payload.put("replyToText", it.take(300)) }
+                    replyToType?.takeIf { it.isNotBlank() }?.let { payload.put("replyToType", it.take(24)) }
+                }
+
+                val sentMsg = d1Api.sendMessage(matchId, payload).getOrThrow()
+                recentSentMessagesFlowFor(matchId).update { current ->
+                    (current.filter { it.id != sentMsg.id } + sentMsg).takeLast(30)
+                }
+                messageTriggerFor(matchId).update { it + 1L }
+                matchesTrigger.update { it + 1L }
                 Result.success(Unit)
             }
         } catch (e: TimeoutCancellationException) {
             val msg = CloudMediaStorageService.formatUploadError(e)
-            Log.e(CloudMediaStorageService.TAG, "sendMessage timed out for $docPath", e)
+            Log.e(CloudMediaStorageService.TAG, "sendMessage timed out for $opPath", e)
             Result.failure(IOException(msg, e))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             val msg = CloudMediaStorageService.formatUploadError(e)
-            Log.e(CloudMediaStorageService.TAG, "sendMessage failed for $docPath: $msg", e)
-            handleFirestoreError(e, OperationType.WRITE, docPath)
-            Result.failure(IllegalStateException(msg, e))
+            Log.e(CloudMediaStorageService.TAG, "sendMessage failed for $opPath: $msg", e)
+            handleD1Error(e, OperationType.WRITE, opPath)
+            Result.failure(if (e is D1ApiException || e is IllegalArgumentException) e else IllegalStateException(msg, e))
         } finally {
             VideoClipHelper.cleanupPreparedUpload(preparedVideo)
             if (cleanMedia != null && cleanMedia.startsWith("file://")) {
@@ -2714,35 +1786,16 @@ class KindredRepository(
 
     suspend fun markMessagesAsRead(matchId: String, messageIds: List<String>): Result<Unit> {
         if (matchId.isBlank() || messageIds.isEmpty()) return Result.success(Unit)
-        var docPath = "matches/$matchId/messages"
         return try {
-            val uid = requireUserId()
-            val batch = db.batch()
-            messageIds.distinct().take(40).forEach { msgId ->
-                val ref = db.collection("matches").document(matchId).collection("messages").document(msgId)
-                docPath = ref.path
-                batch.update(
-                    ref,
-                    mapOf(
-                        "readByUids" to FieldValue.arrayUnion(uid),
-                        "readAt" to FieldValue.serverTimestamp()
-                    )
-                )
-            }
-            val matchRef = db.collection("matches").document(matchId)
-            batch.update(
-                matchRef,
-                mapOf(
-                    "lastMessageReadByUids" to FieldValue.arrayUnion(uid),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
-            batch.commit().await()
+            requireUserId()
+            d1Api.markConversationRead(matchId).getOrThrow()
+            messageTriggerFor(matchId).update { it + 1L }
+            matchesTrigger.update { it + 1L }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            handleD1Error(e, OperationType.UPDATE, "/api/v1/conversations/$matchId/read")
             Result.failure(e)
         }
     }
@@ -2752,70 +1805,59 @@ class KindredRepository(
         messageId: String,
         lingerSeconds: Long = 10L
     ): Result<Unit> {
-        var docPath = "matches/$matchId/messages/$messageId"
         return try {
-            val uid = requireUserId()
-            val ref = db.collection("matches").document(matchId).collection("messages").document(messageId)
-            docPath = ref.path
-            ref.update(
-                mapOf(
-                    "readByUids" to FieldValue.arrayUnion(uid),
-                    "readAt" to FieldValue.serverTimestamp(),
-                    "openedByRecipient" to true,
-                    "expiresAtMs" to (System.currentTimeMillis() + lingerSeconds.coerceIn(5L, 60L) * 1000L)
-                )
-            ).await()
+            requireUserId()
+            d1Api.markViewOnceOpened(
+                matchId = matchId,
+                messageId = messageId,
+                lingerSeconds = lingerSeconds.coerceIn(5L, 60L).toInt()
+            ).getOrThrow()
+            messageTriggerFor(matchId).update { it + 1L }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            handleD1Error(e, OperationType.UPDATE, "/api/v1/conversations/$matchId/messages/$messageId/view-once")
             Result.failure(e)
         }
     }
 
     suspend fun deleteMessage(matchId: String, messageId: String): Result<Unit> {
-        var docPath = "matches/$matchId/messages/$messageId"
         return try {
             requireUserId()
-            val ref = db.collection("matches").document(matchId).collection("messages").document(messageId)
-            docPath = ref.path
-            val existingSnap = runCatching {
-                withTimeoutOrNull(1_500L) { ref.get(Source.DEFAULT).await() }
-            }.getOrNull()
-            val mediaPathsToDelete = listOfNotNull(
-                existingSnap?.getString("mediaStoragePath")?.trim()?.takeIf { it.isNotBlank() },
-                existingSnap?.getString("thumbnailStoragePath")?.trim()?.takeIf { it.isNotBlank() }
-            ).distinct()
-            ref.delete().await()
-            if (mediaPathsToDelete.isNotEmpty()) {
-                withTimeoutOrNull(4_000L) {
-                    mediaPathsToDelete.forEach { path ->
-                        runCatching { cloudStorage.deleteFileIfOwned(path) }
-                    }
+            val primaryRes = d1Api.deleteMessage(matchId, messageId, forEveryone = true)
+            if (primaryRes.isFailure) {
+                val err = primaryRes.exceptionOrNull()
+                if (err is D1ApiException && err.httpStatus == 403) {
+                    // Disappeared/expired messages deleted by the recipient must delete for viewer
+                    d1Api.deleteMessage(matchId, messageId, forEveryone = false).getOrThrow()
+                } else {
+                    throw err ?: IOException("Failed to delete message.")
                 }
             }
+            hiddenMessageIdsFlowFor(matchId).update { it + messageId }
+            messageTriggerFor(matchId).update { it + 1L }
+            matchesTrigger.update { it + 1L }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docPath)
+            handleD1Error(e, OperationType.DELETE, "/api/v1/conversations/$matchId/messages/$messageId")
             Result.failure(e)
         }
     }
 
     suspend fun deleteMessageForMe(matchId: String, messageId: String): Result<Unit> {
-        var docPath = "matches/$matchId/messages/$messageId"
         return try {
-            val uid = requireUserId()
-            val ref = db.collection("matches").document(matchId).collection("messages").document(messageId)
-            docPath = ref.path
-            ref.update("deletedForUids", FieldValue.arrayUnion(uid)).await()
+            requireUserId()
+            d1Api.deleteMessage(matchId, messageId, forEveryone = false).getOrThrow()
+            hiddenMessageIdsFlowFor(matchId).update { it + messageId }
+            messageTriggerFor(matchId).update { it + 1L }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            handleD1Error(e, OperationType.UPDATE, "/api/v1/conversations/$matchId/messages/$messageId")
             Result.failure(e)
         }
     }
@@ -2823,57 +1865,24 @@ class KindredRepository(
     suspend fun unsendMessage(
         matchId: String,
         messageId: String,
-        isLastMessage: Boolean = false
+        @Suppress("UNUSED_PARAMETER") isLastMessage: Boolean = false
     ): Result<Unit> {
-        var docPath = "matches/$matchId/messages/$messageId"
         return try {
             requireUserId()
-            val matchRef = db.collection("matches").document(matchId)
-            val msgRef = matchRef.collection("messages").document(messageId)
-            docPath = msgRef.path
-            val existingSnap = runCatching {
-                withTimeoutOrNull(1_500L) { msgRef.get(Source.DEFAULT).await() }
-            }.getOrNull()
-            val mediaPathsToDelete = listOfNotNull(
-                existingSnap?.getString("mediaStoragePath")?.trim()?.takeIf { it.isNotBlank() },
-                existingSnap?.getString("thumbnailStoragePath")?.trim()?.takeIf { it.isNotBlank() }
-            ).distinct()
-            val batch = db.batch()
-            batch.update(
-                msgRef,
-                mapOf(
-                    "unsent" to true,
-                    "unsentAt" to FieldValue.serverTimestamp(),
-                    "text" to "Message unsent",
-                    "mediaDataUrl" to FieldValue.delete(),
-                    "mediaStoragePath" to FieldValue.delete(),
-                    "thumbnailDataUrl" to FieldValue.delete(),
-                    "thumbnailStoragePath" to FieldValue.delete(),
-                    "mediaGifId" to FieldValue.delete()
-                )
-            )
-            if (isLastMessage) {
-                batch.update(
-                    matchRef,
-                    mapOf(
-                        "lastMessageText" to "Message unsent",
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
+            d1Api.unsendMessage(matchId, messageId).getOrThrow()
+            recentSentMessagesFlowFor(matchId).update { list ->
+                list.map { if (it.id == messageId) it.copy(unsent = true, text = "", mediaDataUrl = null, thumbnailDataUrl = null) else it }
             }
-            batch.commit().await()
-            if (mediaPathsToDelete.isNotEmpty()) {
-                withTimeoutOrNull(4_000L) {
-                    mediaPathsToDelete.forEach { path ->
-                        runCatching { cloudStorage.deleteFileIfOwned(path) }
-                    }
-                }
+            olderMessagesFlowFor(matchId).update { list ->
+                list.map { if (it.id == messageId) it.copy(unsent = true, text = "", mediaDataUrl = null, thumbnailDataUrl = null) else it }
             }
+            messageTriggerFor(matchId).update { it + 1L }
+            matchesTrigger.update { it + 1L }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            handleD1Error(e, OperationType.UPDATE, "/api/v1/conversations/$matchId/messages/$messageId/unsend")
             Result.failure(e)
         }
     }
@@ -2885,25 +1894,16 @@ class KindredRepository(
     ): List<Pair<String, ChatMessage>> {
         val q = query.trim()
         if (q.isBlank() || userId.isBlank()) return emptyList()
-        val results = mutableListOf<Pair<String, ChatMessage>>()
-        for (matchId in matchIds.take(25)) {
-            runCatching {
-                val snap = db.collection("matches").document(matchId).collection("messages")
-                    .whereArrayContains("participantUids", userId)
-                    .get()
-                    .await()
-                val msgs = snap.toObjectsSafe<ChatMessage>()
-                msgs.filter { msg ->
-                    !msg.unsent &&
-                        !msg.isDeletedFor(userId) &&
-                        !msg.isExpiredAt() &&
-                        msg.text.contains(q, ignoreCase = true)
-                }.forEach { msg ->
-                    results += matchId to msg
-                }
+        val allowedIds = matchIds.toSet()
+        return d1Api.searchMessages(query = q, limit = 50).getOrElse { emptyList() }
+            .filter { msg ->
+                !msg.unsent &&
+                    !msg.isDeletedFor(userId) &&
+                    !msg.isExpiredAt() &&
+                    (allowedIds.isEmpty() || msg.matchId in allowedIds)
             }
-        }
-        return results.sortedByDescending { it.second.createdAt ?: Timestamp(0, 0) }
+            .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            .map { it.matchId to it }
     }
 
     suspend fun updateMatchDisappearingTimer(matchId: String, ttlSeconds: Long): Result<Unit> {
@@ -2911,44 +1911,29 @@ class KindredRepository(
             30L, 300L, 86400L -> ttlSeconds
             else -> 0L
         }
-        var docPath = "matches/$matchId"
         return try {
             requireUserId()
-            val ref = db.collection("matches").document(matchId)
-            docPath = ref.path
-            ref.update(
-                mapOf(
-                    "disappearingTtlSeconds" to allowedTtl,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            d1Api.setDisappearingTimer(matchId, allowedTtl).getOrThrow()
+            matchesTrigger.update { it + 1L }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            handleD1Error(e, OperationType.UPDATE, "/api/v1/conversations/$matchId/disappearing")
             Result.failure(e)
         }
     }
 
     suspend fun setTypingStatus(matchId: String, isTyping: Boolean): Result<Unit> {
-        if (matchId.isBlank()) return Result.success(Unit)
-        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
-        val docRef = db.collection("matches").document(matchId).collection("typing").document(uid)
+        if (matchId.isBlank() || currentUidOrNull() == null) return Result.success(Unit)
         return try {
-            docRef.set(
-                mapOf(
-                    "matchId" to matchId,
-                    "userId" to uid,
-                    "isTyping" to isTyping,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            d1Api.setTypingStatus(matchId, isTyping).getOrThrow()
+            typingTriggerFor(matchId).update { it + 1L }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            handleD1Error(e, OperationType.WRITE, "/api/v1/conversations/$matchId/typing")
             Result.failure(e)
         }
     }
@@ -2960,36 +1945,30 @@ class KindredRepository(
         callType: String
     ): Result<String> {
         val safeCallType = if (callType == "VOICE") "VOICE" else "VIDEO"
-        var docPath = "matches/$matchId/calls"
         return try {
             val uid = requireUserId()
             val sortedParticipants = participantUids.distinct().sorted()
-            require(sortedParticipants.size == 2 && uid in sortedParticipants && calleeUid in sortedParticipants && uid != calleeUid) {
+            require(sortedParticipants.size >= 2 && uid in sortedParticipants && calleeUid in sortedParticipants && uid != calleeUid) {
                 "Invalid call participants."
             }
-            val callRef = db.collection("matches").document(matchId).collection("calls").document()
-            docPath = callRef.path
-            callRef.set(
-                mapOf(
-                    "matchId" to matchId,
-                    "callerUid" to uid,
-                    "calleeUid" to calleeUid,
-                    "participantUids" to sortedParticipants,
-                    "callType" to safeCallType,
-                    "status" to "RINGING",
-                    "callerMuted" to false,
-                    "calleeMuted" to false,
-                    "callerCameraOn" to (safeCallType == "VIDEO"),
-                    "calleeCameraOn" to (safeCallType == "VIDEO"),
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(callRef.id)
+            val callId = "call_${UUID.randomUUID()}"
+            val callerName = profileMemoryCache[uid]?.second?.displayName.orEmpty()
+            val calleeName = profileMemoryCache[calleeUid]?.second?.displayName.orEmpty()
+            val created = d1Api.startCall(
+                matchId = matchId,
+                payload = JSONObject()
+                    .put("callId", callId)
+                    .put("calleeUid", calleeUid)
+                    .put("callType", safeCallType)
+                    .put("callerName", callerName)
+                    .put("calleeName", calleeName)
+            ).getOrThrow()
+            callTriggerFor(matchId).update { it + 1L }
+            Result.success(created.id.ifBlank { callId })
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
+            handleD1Error(e, OperationType.CREATE, "/api/v1/conversations/$matchId/calls")
             Result.failure(e)
         }
     }
@@ -3003,30 +1982,23 @@ class KindredRepository(
         callerCameraOn: Boolean? = null,
         calleeCameraOn: Boolean? = null
     ): Result<Unit> {
-        var docPath = "matches/$matchId/calls/$callId"
         return try {
             requireUserId()
-            val callRef = db.collection("matches").document(matchId).collection("calls").document(callId)
-            docPath = callRef.path
-            val updates = mutableMapOf<String, Any>(
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            if (status in setOf("RINGING", "ACTIVE", "DECLINED", "ENDED") && status != null) {
-                updates["status"] = status
-                if (status == "ENDED" || status == "DECLINED") {
-                    updates["endedAtMs"] = System.currentTimeMillis()
-                }
+            val payload = JSONObject()
+            if (status in setOf("RINGING", "ACTIVE", "CONNECTED", "DECLINED", "REJECTED", "MISSED", "ENDED") && status != null) {
+                payload.put("status", status)
             }
-            if (callerMuted != null) updates["callerMuted"] = callerMuted
-            if (calleeMuted != null) updates["calleeMuted"] = calleeMuted
-            if (callerCameraOn != null) updates["callerCameraOn"] = callerCameraOn
-            if (calleeCameraOn != null) updates["calleeCameraOn"] = calleeCameraOn
-            callRef.update(updates).await()
+            if (callerMuted != null) payload.put("callerMuted", callerMuted)
+            if (calleeMuted != null) payload.put("calleeMuted", calleeMuted)
+            if (callerCameraOn != null) payload.put("callerCameraOn", callerCameraOn)
+            if (calleeCameraOn != null) payload.put("calleeCameraOn", calleeCameraOn)
+            d1Api.updateCall(matchId, callId, payload).getOrThrow()
+            callTriggerFor(matchId).update { it + 1L }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            handleD1Error(e, OperationType.UPDATE, "/api/v1/conversations/$matchId/calls/$callId")
             Result.failure(e)
         }
     }
@@ -3039,39 +2011,23 @@ class KindredRepository(
         sampleRateHz: Int,
         audioBase64: String
     ): Result<Unit> {
-        if (matchId.isBlank() || callId.isBlank() || audioBase64.isBlank() || participantUids.size != 2) {
+        if (matchId.isBlank() || callId.isBlank() || audioBase64.isBlank() || participantUids.size < 2) {
             return Result.success(Unit)
         }
-        var docPath = "matches/$matchId/calls/$callId/audioChunks"
         return try {
-            val uid = requireUserId()
-            val sortedParticipants = participantUids.distinct().sorted()
-            if (sortedParticipants.size != 2 || uid !in sortedParticipants) return Result.success(Unit)
-            val chunkId = "${uid}_$seq"
-            val chunkRef = db.collection("matches")
-                .document(matchId)
-                .collection("calls")
-                .document(callId)
-                .collection("audioChunks")
-                .document(chunkId)
-            docPath = chunkRef.path
-            chunkRef.set(
-                mapOf(
-                    "matchId" to matchId,
-                    "callId" to callId,
-                    "senderUid" to uid,
-                    "participantUids" to sortedParticipants,
-                    "seq" to seq,
-                    "sampleRateHz" to sampleRateHz.toLong(),
-                    "audioBase64" to audioBase64.take(40_000),
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            requireUserId()
+            d1Api.sendCallAudioChunk(
+                matchId = matchId,
+                callId = callId,
+                seq = seq,
+                sampleRateHz = sampleRateHz,
+                audioBase64 = audioBase64.take(40_000)
+            ).getOrThrow()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
+            handleD1Error(e, OperationType.CREATE, "/api/v1/conversations/$matchId/calls/$callId/chunks")
             Result.failure(e)
         }
     }
@@ -3083,37 +2039,22 @@ class KindredRepository(
         seq: Long,
         frameBase64: String
     ): Result<Unit> {
-        if (matchId.isBlank() || callId.isBlank() || frameBase64.isBlank() || participantUids.size != 2) {
+        if (matchId.isBlank() || callId.isBlank() || frameBase64.isBlank() || participantUids.size < 2) {
             return Result.success(Unit)
         }
-        var docPath = "matches/$matchId/calls/$callId/videoFrames"
         return try {
-            val uid = requireUserId()
-            val sortedParticipants = participantUids.distinct().sorted()
-            if (sortedParticipants.size != 2 || uid !in sortedParticipants) return Result.success(Unit)
-            val frameRef = db.collection("matches")
-                .document(matchId)
-                .collection("calls")
-                .document(callId)
-                .collection("videoFrames")
-                .document("${uid}_latest")
-            docPath = frameRef.path
-            frameRef.set(
-                mapOf(
-                    "matchId" to matchId,
-                    "callId" to callId,
-                    "senderUid" to uid,
-                    "participantUids" to sortedParticipants,
-                    "seq" to seq,
-                    "frameBase64" to frameBase64.take(160_000),
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            requireUserId()
+            d1Api.sendCallVideoFrame(
+                matchId = matchId,
+                callId = callId,
+                seq = seq,
+                frameBase64 = frameBase64.take(120_000)
+            ).getOrThrow()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docPath)
+            handleD1Error(e, OperationType.WRITE, "/api/v1/conversations/$matchId/calls/$callId/chunks")
             Result.failure(e)
         }
     }
@@ -3126,8 +2067,22 @@ class KindredRepository(
         durationSeconds: Long,
         declined: Boolean
     ): Result<Unit> {
-        val status = if (declined) "DECLINED" else "ENDED"
-        val updateResult = updateCallSession(matchId = matchId, callId = callId, status = status)
+        val status = if (declined) "REJECTED" else "ENDED"
+        val updateResult = try {
+            requireUserId()
+            d1Api.updateCall(
+                matchId = matchId,
+                callId = callId,
+                payload = JSONObject()
+                    .put("status", status)
+                    .put("durationSec", durationSeconds.coerceAtLeast(0L))
+            ).map { }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+        callTriggerFor(matchId).update { it + 1L }
         if (updateResult.isFailure) return updateResult
         val label = when {
             declined -> if (callType == "VIDEO") "Missed video call" else "Missed voice call"
@@ -3149,95 +2104,54 @@ class KindredRepository(
     }
 
     suspend fun unmatch(matchId: String): Result<Unit> {
-        var docPath = "matches/$matchId"
         return try {
             requireUserId()
-            val ref = db.collection("matches").document(matchId)
-            docPath = ref.path
-            ref.delete().await()
+            d1Api.deleteConversation(matchId).getOrThrow()
+            matchesTrigger.update { it + 1L }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docPath)
+            handleD1Error(e, OperationType.DELETE, "/api/v1/conversations/$matchId")
             Result.failure(e)
         }
     }
 
     suspend fun blockUser(targetUserId: String, reason: String? = null): Result<Unit> {
-        var docPath = "blocks"
         return try {
             val uid = requireUserId()
             require(targetUserId.isNotBlank() && targetUserId != uid) {
                 "Invalid target user to block."
             }
-
-            val blockId = "${uid}_${targetUserId}"
-            val blockRef = db.collection("blocks").document(blockId)
-            docPath = blockRef.path
-
-            val alreadyBlocked = db.collection("blocks")
-                .whereEqualTo("blockerUid", uid)
-                .get()
-                .await()
-                .documents
-                .any { it.id == blockId }
-
-            val sortedParticipants = listOf(uid, targetUserId).sorted()
-            val matchId = "${sortedParticipants[0]}_${sortedParticipants[1]}"
-            val existingMatch = db.collection("matches")
-                .whereArrayContains("participantUids", uid)
-                .get()
-                .await()
-                .documents
-                .any { it.id == matchId }
-
-            if (alreadyBlocked && !existingMatch) {
-                return Result.success(Unit)
-            }
-
-            val batch = db.batch()
-            if (!alreadyBlocked) {
-                val payload = mutableMapOf<String, Any>(
-                    "blockerUid" to uid,
-                    "blockedUid" to targetUserId,
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-                val cleanReason = reason?.trim()?.take(200)
-                if (!cleanReason.isNullOrBlank()) {
-                    payload["reason"] = cleanReason
-                }
-                batch.set(blockRef, payload)
-            }
-            if (existingMatch) {
-                batch.delete(db.collection("matches").document(matchId))
-            }
-            batch.commit().await()
+            val cleanName = reason?.trim()?.take(80)
+                ?: profileMemoryCache[targetUserId]?.second?.displayName.orEmpty()
+            d1Api.blockUser(targetUserId, displayName = cleanName).getOrThrow()
+            blocksTrigger.update { it + 1L }
+            matchesTrigger.update { it + 1L }
+            discoveryTrigger.update { it + 1L }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docPath)
+            handleD1Error(e, OperationType.WRITE, "/api/v1/blocks")
             Result.failure(e)
         }
     }
 
     suspend fun unblockUser(targetUserId: String): Result<Unit> {
-        var docPath = "blocks"
         return try {
             val uid = requireUserId()
             require(targetUserId.isNotBlank() && targetUserId != uid) {
                 "Invalid user to unblock."
             }
-            val blockId = "${uid}_${targetUserId}"
-            val blockRef = db.collection("blocks").document(blockId)
-            docPath = blockRef.path
-            blockRef.delete().await()
+            d1Api.unblockUser(targetUserId).getOrThrow()
+            blocksTrigger.update { it + 1L }
+            discoveryTrigger.update { it + 1L }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docPath)
+            handleD1Error(e, OperationType.DELETE, "/api/v1/blocks/$targetUserId")
             Result.failure(e)
         }
     }
@@ -3249,7 +2163,6 @@ class KindredRepository(
         sourceSurface: String = "PROFILE",
         matchId: String? = null
     ): Result<Unit> {
-        var docPath = "reports"
         return try {
             val uid = requireUserId()
             require(reportedUid.isNotBlank() && reportedUid != uid) {
@@ -3261,36 +2174,24 @@ class KindredRepository(
                 "DISCOVER", "HOME_FEED", "SEARCH", "CHAT", "PROFILE", "VIDEO_FEED", "STORY", "FEED_POST" -> sourceSurface.uppercase()
                 else -> "PROFILE"
             }
-            val reportRef = db.collection("reports").document()
-            docPath = reportRef.path
-            val payload = mutableMapOf<String, Any>(
-                "reporterUid" to uid,
-                "reportedUid" to reportedUid,
-                "reason" to cleanReason,
-                "sourceSurface" to safeSurface,
-                "createdAt" to FieldValue.serverTimestamp()
-            )
-            val cleanDetails = details.trim().take(500)
-            if (cleanDetails.isNotBlank()) {
-                payload["details"] = cleanDetails
+            val payload = JSONObject().apply {
+                put("reportedUid", reportedUid)
+                put("reason", cleanReason)
+                put("sourceSurface", safeSurface)
+                val cleanDetails = details.trim().take(500)
+                if (cleanDetails.isNotBlank()) put("details", cleanDetails)
+                if (!matchId.isNullOrBlank()) put("matchId", matchId)
             }
-            if (!matchId.isNullOrBlank()) {
-                payload["matchId"] = matchId
-            }
-            reportRef.set(payload).await()
+            d1Api.submitReport(payload).getOrThrow()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
+            handleD1Error(e, OperationType.CREATE, "/api/v1/reports")
             Result.failure(e)
         }
     }
 
-    /**
-     * Mirrors the Firestore rules for a profile update so a rejected save names the field that is
-     * wrong instead of surfacing a bare permission error.
-     */
     private fun profileFieldError(payload: Map<String, Any>): String? {
         payload["displayName"]?.let { v ->
             if (v !is String || v.length !in 1..40) {
@@ -3308,12 +2209,6 @@ class KindredRepository(
         }
         payload["bio"]?.let { v ->
             if (v !is String || v.length > 500) return "Bio must be 500 characters or fewer."
-        }
-        payload["cityLabel"]?.let { v ->
-            if (v !is String || v.length > 80) return "City must be 80 characters or fewer."
-        }
-        payload["country"]?.let { v ->
-            if (v !is String || v.length > 80) return "Country must be 80 characters or fewer."
         }
         payload["dateOfBirth"]?.let { v ->
             if (v !is String || v.length > 16) return "Date of birth must be 16 characters or fewer."
@@ -3357,60 +2252,13 @@ class KindredRepository(
         return null
     }
 
-    private fun buildGeoCellPayload(
-        uid: String,
-        displayName: String,
-        age: Long,
-        gender: String,
-        bio: String,
-        cityLabel: String,
-        country: String,
-        coarseLat: Double,
-        coarseLng: Double,
-        interests: List<String>,
-        photoDataUrl: String?,
-        profilePhotos: List<String>,
-        discoverable: Boolean,
-        dateOfBirth: String = "",
-        profileCompleted: Boolean = true,
-        existingPublic: PublicProfile?,
-        photoStoragePath: String? = existingPublic?.photoStoragePath,
-        photoStoragePaths: List<String> = existingPublic?.photoStoragePaths ?: emptyList()
-    ): Map<String, Any> {
-        val map = mutableMapOf<String, Any>(
-            "userId" to uid,
-            "displayName" to displayName,
-            "age" to age,
-            "gender" to gender,
-            "bio" to bio,
-            "cityLabel" to cityLabel,
-            "country" to country,
-            "coarseLatitude" to coarseLat,
-            "coarseLongitude" to coarseLng,
-            "interests" to interests,
-            "profilePhotos" to profilePhotos,
-            "photoStoragePaths" to photoStoragePaths,
-            "avatarSeed" to uid.take(40),
-            "discoverable" to discoverable,
-            "profileCompleted" to profileCompleted,
-            "hideOnlineStatus" to (existingPublic?.hideOnlineStatus ?: false),
-            "photosVisibility" to (existingPublic?.photosVisibility ?: VisibilityLevel.EVERYONE),
-            "videosVisibility" to (existingPublic?.videosVisibility ?: VisibilityLevel.EVERYONE),
-            "infoVisibility" to (existingPublic?.infoVisibility ?: VisibilityLevel.EVERYONE),
-            "isVerified" to (existingPublic?.isVerified ?: false),
-            "verifiedTier" to (existingPublic?.verifiedTier ?: ""),
-            "createdAt" to (existingPublic?.createdAt ?: FieldValue.serverTimestamp()),
-            "updatedAt" to FieldValue.serverTimestamp()
-        )
-        if (dateOfBirth.isNotBlank()) {
-            map["dateOfBirth"] = dateOfBirth
-        }
-        if (!photoDataUrl.isNullOrBlank() && photoDataUrl.length <= 180_000) {
-            map["photoDataUrl"] = photoDataUrl
-        }
-        if (!photoStoragePath.isNullOrBlank() && (photoStoragePath.startsWith("users/") || photoStoragePath.startsWith("profile_pictures/"))) {
-            map["photoStoragePath"] = photoStoragePath
-        }
-        return map
+    companion object {
+        private const val DISCOVERY_PAGE_SIZE = 30
+        private const val MESSAGE_PAGE_SIZE = 40
+        private const val PROFILE_CACHE_TTL_MS = 120_000L
+        private const val POLL_INTERVAL_MS = 10_000L
+        private const val MESSAGE_POLL_INTERVAL_MS = 3_500L
+        private const val CALL_POLL_INTERVAL_MS = 2_000L
+        private const val CALL_MEDIA_POLL_INTERVAL_MS = 500L
     }
 }

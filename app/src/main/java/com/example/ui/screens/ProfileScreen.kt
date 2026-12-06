@@ -10,7 +10,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -204,7 +203,6 @@ fun ProfileScreen(
     onDeleteFeedPostComment: (postId: String, commentId: String) -> Unit = { _, _ -> },
     onToggleCommentLike: (postId: String, commentId: String, currentlyLiked: Boolean) -> Unit = { _, _, _ -> },
     onDeleteFeedPost: (postId: String) -> Unit = {},
-    onToggleProfilePostPin: (postId: String) -> Unit = {},
     resolveFeedPostVideoFile: suspend (FeedPost) -> Result<File> = { Result.failure(IllegalStateException("Unavailable")) },
     resolveProfileVideoFile: suspend (ProfileVideoItem) -> Result<File> = { Result.failure(IllegalStateException("Unavailable")) },
     resolveStoryVideoFile: suspend (StoryItem) -> Result<File> = { Result.failure(IllegalStateException("Unavailable")) },
@@ -279,23 +277,17 @@ fun ProfileScreen(
         }
     }
 
-    val pinnedPostIds = myProfile?.pinnedPostIds.orEmpty().distinct().take(3)
-    fun pinSortIndex(entry: ProfileGridEntry): Int {
-        if (entry !is ProfileGridEntry.PostEntry) return Int.MAX_VALUE
-        val id = entry.post.id.ifBlank { entry.post.postId }
-        return pinnedPostIds.indexOf(id).takeIf { it >= 0 } ?: Int.MAX_VALUE
-    }
-    val allGridEntries = remember(myPosts, myVideos, pinnedPostIds) {
+    val allGridEntries = remember(myPosts, myVideos) {
         (myPosts.map { ProfileGridEntry.PostEntry(it) } +
             myVideos.map { ProfileGridEntry.ShowcaseVideoEntry(it) })
-            .sortedWith(compareBy<ProfileGridEntry> { pinSortIndex(it) }.thenByDescending { it.sortTimestamp })
+            .sortedByDescending { it.sortTimestamp }
     }
-    val reelEntries = remember(myPosts, myVideos, myReels, pinnedPostIds) {
+    val reelEntries = remember(myPosts, myVideos, myReels) {
         (myPosts.filter { it.mediaType == "VIDEO" }.map { ProfileGridEntry.PostEntry(it) } +
             myVideos.map { ProfileGridEntry.ShowcaseVideoEntry(it) } +
             myReels.map { ProfileGridEntry.ReelEntry(it) })
             .distinctBy { it.key }
-            .sortedWith(compareBy<ProfileGridEntry> { pinSortIndex(it) }.thenByDescending { it.sortTimestamp })
+            .sortedByDescending { it.sortTimestamp }
     }
     val savedEntries = remember(savedPosts, savedReels) {
         (savedPosts.map { ProfileGridEntry.PostEntry(it) } +
@@ -322,12 +314,10 @@ fun ProfileScreen(
     )
 
     // Keep a single ordered source for the vertical post stream opened from any profile tile.
-    val profileFeedPosts = remember(myPosts, savedPosts, selectedTab, pinnedPostIds) {
+    val profileFeedPosts = remember(myPosts, savedPosts, selectedTab) {
         (if (selectedTab == 2) savedPosts else myPosts)
             .distinctBy { it.id.ifBlank { it.postId } }
-            .sortedWith(compareBy<FeedPost> { post ->
-                pinnedPostIds.indexOf(post.id.ifBlank { post.postId }).takeIf { it >= 0 } ?: Int.MAX_VALUE
-            }.thenByDescending { it.createdAt?.toDate()?.time ?: 0L })
+            .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
     }
 
     Box(
@@ -950,12 +940,6 @@ fun ProfileScreen(
                                             is ProfileGridEntry.SavedReelEntry -> onOpenReelInVideoFeed(entry.reel.id)
                                         }
                                     },
-                                    isPinned = entry is ProfileGridEntry.PostEntry && (entry.post.id.ifBlank { entry.post.postId }) in pinnedPostIds,
-                                    onLongClick = {
-                                        if (entry is ProfileGridEntry.PostEntry) {
-                                            onToggleProfilePostPin(entry.post.id.ifBlank { entry.post.postId })
-                                        }
-                                    },
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -1222,13 +1206,10 @@ internal fun ProfileGridTabItem(
 }
 
 @Composable
-@OptIn(ExperimentalFoundationApi::class)
 internal fun ProfileGridTile(
     entry: ProfileGridEntry,
     aspectRatio: Float,
     onClick: () -> Unit,
-    isPinned: Boolean = false,
-    onLongClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val thumbSource: String?
@@ -1282,7 +1263,7 @@ internal fun ProfileGridTile(
         modifier = modifier
             .aspectRatio(aspectRatio)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .clickable(onClick = onClick)
             .testTag("profile_grid_tile_${entry.key}")
     ) {
         if (decodedBitmap != null) {
@@ -1322,15 +1303,6 @@ internal fun ProfileGridTile(
                     textAlign = TextAlign.Center
                 )
             }
-        }
-
-        if (isPinned) {
-            Icon(
-                imageVector = Icons.Filled.Bookmark,
-                contentDescription = "Pinned to profile",
-                tint = Color.White,
-                modifier = Modifier.align(Alignment.TopStart).padding(7.dp).size(20.dp)
-            )
         }
 
         if (isVideo) {

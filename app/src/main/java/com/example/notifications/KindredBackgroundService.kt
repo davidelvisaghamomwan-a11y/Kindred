@@ -7,22 +7,16 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
-import com.example.R
 import com.example.communication.CallRingtoneController
-import com.example.data.CloudMediaStorageService
-import com.example.data.toObjectSafe
+import com.example.data.KindredD1ApiClient
 import com.example.model.CallSession
-import com.example.model.FeedComment
 import com.example.model.FeedPost
 import com.example.model.FollowRecord
 import com.example.model.MatchRecord
 import com.example.model.StoryItem
 import com.google.firebase.Firebase
-import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.DocumentSnapshot
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.ListenerRegistration
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,23 +26,21 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
-import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
 
+/**
+ * Background notification and 24-hour story expiry service backed by Cloudflare D1
+ * ([KindredD1ApiClient]) with zero Firestore dependency.
+ */
 class KindredBackgroundService : Service() {
-    private var matchesRegistration: ListenerRegistration? = null
-    private var myPostsRegistration: ListenerRegistration? = null
-    private var followsRegistration: ListenerRegistration? = null
-    private var myStoriesRegistration: ListenerRegistration? = null
-
-    private val callRegistrations = mutableMapOf<String, ListenerRegistration>()
-    private val commentRegistrations = mutableMapOf<String, ListenerRegistration>()
+    private val d1Api by lazy { KindredD1ApiClient() }
+    private val displayNameCache = ConcurrentHashMap<String, String>()
 
     private val activeRingingCallIds = mutableSetOf<String>()
     private val knownLastMessageMs = mutableMapOf<String, Long>()
     private var matchesInitialized = false
 
-    private val knownPostLikes = mutableMapOf<String, Set<String>>()
+    private val knownPostLikes = mutableMapOf<String, Long>()
     private var postsInitialized = false
 
     private val initializedCommentPosts = mutableSetOf<String>()
@@ -65,9 +57,8 @@ class KindredBackgroundService : Service() {
             Log.w(TAG, "Background service scope error", t)
         }
     )
+    private var pollingJob: Job? = null
     private var storyExpiryTimerJob: Job? = null
-    private val cloudStorage by lazy { CloudMediaStorageService() }
-
     private var ringtoneController: CallRingtoneController? = null
 
     @Volatile
@@ -83,7 +74,6 @@ class KindredBackgroundService : Service() {
 
     private fun promoteToForegroundSafely() {
         if (isForegroundPromoted) return
-        // On Android 12+ (SDK 31+), starting foreground services from background is restricted and throws ForegroundServiceStartNotAllowedException.
         if (Build.VERSION.SDK_INT >= 31) {
             return
         }
@@ -116,172 +106,52 @@ class KindredBackgroundService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun attachFirestoreListeners(uid: String) {
-        val dbId = getString(R.string.firestore_database_id)
-        val db = runCatching { FirebaseFirestore.getInstance(dbId) }.getOrNull() ?: return
+    private fun startD1SyncLoop(uid: String) {
+        if (pollingJob?.isActive == true) return
+        pollingJob = serviceScope.launch {
+            while (isActive) {
+                if (Firebase.auth.currentUser?.uid != uid) break
+                runCatching {
+                    val conversations = d1Api.getConversations().getOrDefault(emptyList())
+                    handleMatchMessagesUpdate(uid, conversations)
 
-        // 1. Real-time Matches -> Direct Messages & Calls
-        if (matchesRegistration == null) {
-            matchesRegistration = db.collection("matches")
-                .whereArrayContains("participantUids", uid)
-                .addSnapshotListener { snapshot, error ->
-                    if (error != null) {
-                        Log.w(TAG, "Background matches listener error", error)
-                        return@addSnapshotListener
+                    val activeCalls = d1Api.getActiveCalls().getOrDefault(emptyList())
+                    handleCallSessionsUpdate(uid, activeCalls)
+
+                    val (myPosts, _) = d1Api.getFeedPosts(limit = 15, offset = 0, userId = uid)
+                        .getOrDefault(emptyList<FeedPost>() to false)
+                    handleMyPostsLikesUpdate(uid, myPosts)
+                    checkNewPostComments(uid, myPosts)
+
+                    val follows = d1Api.getFollows(scope = "followers").getOrDefault(emptyList())
+                    handleFollowsUpdate(uid, follows)
+
+                    val stories = d1Api.getStories().getOrDefault(emptyList())
+                    val myStories = stories.filter { it.userId == uid }
+                    synchronized(trackedStories) {
+                        trackedStories.clear()
+                        trackedStories.addAll(myStories)
                     }
-                    runCatching {
-                        val records = snapshot?.documents?.mapNotNull { doc ->
-                            doc.toObjectSafe<MatchRecord>()
-                                ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
-                        }.orEmpty()
-
-                        handleMatchMessagesUpdate(db, uid, records)
-
-                        // Cap call listeners to the most recent matches: one listener per match
-                        // re-reads its whole calls subcollection on every change.
-                        val matchIds = records.map { it.id }.take(MAX_CALL_TRACKED_MATCHES).toSet()
-                        val removed = callRegistrations.keys - matchIds
-                        removed.forEach { oldId ->
-                            callRegistrations.remove(oldId)?.remove()
-                        }
-
-                        matchIds.forEach { matchId ->
-                            if (matchId !in callRegistrations) {
-                                callRegistrations[matchId] = db.collection("matches")
-                                    .document(matchId)
-                                    .collection("calls")
-                                    .addSnapshotListener { callSnap, callErr ->
-                                        if (callErr != null) {
-                                            Log.w(TAG, "Background call listener error for $matchId", callErr)
-                                            return@addSnapshotListener
-                                        }
-                                        runCatching {
-                                            val sessions = callSnap?.documents?.mapNotNull { doc ->
-                                                doc.toObjectSafe<CallSession>()?.copy(id = doc.id)
-                                            }.orEmpty()
-                                            handleCallSessionsUpdate(db, uid, matchId, sessions)
-                                        }.onFailure { err ->
-                                            Log.w(TAG, "Call listener processing failed", err)
-                                        }
-                                    }
-                            }
-                        }
-                    }.onFailure { err ->
-                        Log.w(TAG, "Matches listener processing failed", err)
-                    }
+                    rescheduleStoryExpiryTimer()
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    Log.w(TAG, "Background D1 sync tick failed", err)
                 }
-        }
-
-        // 2. Real-time Likes & Comments on Current User's Posts
-        if (myPostsRegistration == null) {
-            myPostsRegistration = db.collection("feedPosts")
-                .whereEqualTo("userId", uid)
-                .addSnapshotListener { snapshot, error ->
-                    if (error != null) {
-                        Log.w(TAG, "Background posts listener error", error)
-                        return@addSnapshotListener
-                    }
-                    runCatching {
-                        val myPosts = snapshot?.documents?.mapNotNull { doc ->
-                            doc.toObjectSafe<FeedPost>()
-                                ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
-                        }.orEmpty()
-
-                        handleMyPostsLikesUpdate(db, uid, myPosts)
-                        syncPostCommentsListeners(db, uid, myPosts)
-                    }.onFailure { err ->
-                        Log.w(TAG, "Posts listener processing failed", err)
-                    }
-                }
-        }
-
-        // 3. Real-time New Followers
-        if (followsRegistration == null) {
-            followsRegistration = db.collection("follows")
-                .whereEqualTo("followingUid", uid)
-                .addSnapshotListener { snapshot, error ->
-                    if (error != null) {
-                        Log.w(TAG, "Background follows listener error", error)
-                        return@addSnapshotListener
-                    }
-                    runCatching {
-                        val follows = snapshot?.documents?.mapNotNull { doc ->
-                            doc.toObjectSafe<FollowRecord>()
-                                ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
-                        }.orEmpty()
-
-                        if (!followsInitialized) {
-                            follows.forEach { seenFollowIds += it.id }
-                            if (follows.isNotEmpty()) {
-                                followsInitialized = true
-                            }
-                            return@addSnapshotListener
-                        }
-
-                        follows.forEach { follow ->
-                            val createdAtMs = follow.createdAt?.toDate()?.time ?: 0L
-                            if (createdAtMs <= serviceStartTimeMs) {
-                                seenFollowIds += follow.id
-                                return@forEach
-                            }
-                            if (seenFollowIds.add(follow.id) && follow.followerUid != uid) {
-                                resolveDisplayName(db, follow.followerUid, follow.followerName.ifBlank { "Kindred Member" }) { followerName ->
-                                    KindredNotificationHelper.showSocialNotification(
-                                        context = this,
-                                        title = "New Follower",
-                                        body = "$followerName started following you.",
-                                        notificationType = KindredNotificationHelper.TYPE_NEW_FOLLOWER,
-                                        tagKey = "follow_${follow.followerUid}"
-                                    )
-                                }
-                            }
-                        }
-                    }.onFailure { err ->
-                        Log.w(TAG, "Follows listener processing failed", err)
-                    }
-                }
-        }
-
-        // 4. Real-time 24-Hour Story Expiration Timer & Firestore Auto-Cleanup
-        if (myStoriesRegistration == null) {
-            myStoriesRegistration = db.collection("stories")
-                .whereEqualTo("userId", uid)
-                .addSnapshotListener { snapshot, error ->
-                    if (error != null) {
-                        Log.w(TAG, "Background stories listener error", error)
-                        return@addSnapshotListener
-                    }
-                    runCatching {
-                        val myStories = snapshot?.documents?.mapNotNull { doc ->
-                            doc.toObjectSafe<StoryItem>()
-                                ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
-                        }.orEmpty()
-                        synchronized(trackedStories) {
-                            trackedStories.clear()
-                            trackedStories.addAll(myStories)
-                        }
-                        rescheduleStoryExpiryTimer(db)
-                    }.onFailure { err ->
-                        Log.w(TAG, "Stories listener processing failed", err)
-                    }
-                }
-            rescheduleStoryExpiryTimer(db)
+                delay(SYNC_POLL_INTERVAL_MS)
+            }
         }
     }
 
-    private fun rescheduleStoryExpiryTimer(db: FirebaseFirestore) {
+    private fun rescheduleStoryExpiryTimer() {
         storyExpiryTimerJob?.cancel()
         storyExpiryTimerJob = serviceScope.launch {
             while (isActive) {
                 val snapshotCopy = synchronized(trackedStories) { trackedStories.toList() }
                 val nowMs = System.currentTimeMillis()
                 val expired = snapshotCopy.filter { it.id.isNotBlank() && it.isExpiredAt(nowMs) }
-                for (story in expired) {
-                    runCatching {
-                        deleteExpiredStoryFromFirestore(db, story)
-                    }.onFailure { err ->
-                        Log.w(TAG, "Failed to auto-remove expired story ${story.id}", err)
-                    }
+                if (expired.isNotEmpty()) {
+                    runCatching { d1Api.purgeExpiredStories() }
+                        .onFailure { err -> Log.w(TAG, "Failed to purge expired D1 stories", err) }
                 }
                 val nextWaitMs = snapshotCopy
                     .filter { !it.isExpiredAt(nowMs) }
@@ -294,41 +164,18 @@ class KindredBackgroundService : Service() {
         }
     }
 
-    private suspend fun deleteExpiredStoryFromFirestore(db: FirebaseFirestore, story: StoryItem) {
-        val storyId = story.id.trim()
-        if (storyId.isBlank()) return
-        val storyRef = db.collection("stories").document(storyId)
-        storyRef.delete().await()
-        runCatching {
-            withTimeoutOrNull(2_500L) {
-                val chunks = storyRef.collection("mediaChunks").limit(200).get().await()
-                if (!chunks.isEmpty) {
-                    val batch = db.batch()
-                    chunks.documents.forEach { batch.delete(it.reference) }
-                    batch.commit().await()
-                }
-            }
+    private suspend fun resolveDisplayName(targetUid: String, fallback: String): String {
+        displayNameCache[targetUid]?.let { return it }
+        val resolved = d1Api.getPublicProfile(targetUid).getOrNull()?.displayName
+            ?.takeIf { it.isNotBlank() }
+        if (resolved != null) {
+            displayNameCache[targetUid] = resolved
+            return resolved
         }
-        val storagePaths = buildList {
-            story.mediaStoragePath?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
-            story.thumbnailStoragePath?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
-        }.distinct()
-        if (storagePaths.isNotEmpty()) {
-            runCatching {
-                withTimeoutOrNull(4_000L) {
-                    storagePaths.forEach { path ->
-                        cloudStorage.deleteFileIfOwned(path)
-                    }
-                }
-            }
-        }
+        return fallback
     }
 
-    private fun handleMatchMessagesUpdate(
-        db: FirebaseFirestore,
-        uid: String,
-        records: List<MatchRecord>
-    ) {
+    private suspend fun handleMatchMessagesUpdate(uid: String, records: List<MatchRecord>) {
         if (!matchesInitialized) {
             records.forEach { m ->
                 knownLastMessageMs[m.id] = m.lastMessageAt?.toDate()?.time ?: 0L
@@ -339,12 +186,12 @@ class KindredBackgroundService : Service() {
             return
         }
 
-        records.forEach { match ->
+        for (match in records) {
             val msgMs = match.lastMessageAt?.toDate()?.time ?: 0L
             val prevMs = knownLastMessageMs[match.id] ?: 0L
             if (msgMs <= serviceStartTimeMs) {
                 knownLastMessageMs[match.id] = maxOf(prevMs, msgMs)
-                return@forEach
+                continue
             }
             if (msgMs > prevMs) {
                 knownLastMessageMs[match.id] = msgMs
@@ -354,146 +201,110 @@ class KindredBackgroundService : Service() {
                     !KindredNotificationHelper.shouldSuppressForegroundMessageNotification(match.id)
                 ) {
                     val previewText = match.lastMessageText?.takeIf { it.isNotBlank() } ?: "Sent you a new message"
-                    resolveDisplayName(db, senderId, "Kindred Member") { senderName ->
-                        KindredNotificationHelper.showMessageNotification(
-                            context = this,
-                            matchId = match.id,
-                            senderName = senderName,
-                            messageText = previewText
-                        )
-                    }
+                    val senderName = resolveDisplayName(senderId, "Kindred Member")
+                    KindredNotificationHelper.showMessageNotification(
+                        context = this,
+                        matchId = match.id,
+                        senderName = senderName,
+                        messageText = previewText
+                    )
                 }
             }
         }
     }
 
-    private fun handleMyPostsLikesUpdate(
-        db: FirebaseFirestore,
-        uid: String,
-        myPosts: List<FeedPost>
-    ) {
+    private fun handleMyPostsLikesUpdate(uid: String, myPosts: List<FeedPost>) {
         if (!postsInitialized) {
             myPosts.forEach { post ->
-                knownPostLikes[post.id] = post.likedByUids.toSet()
+                val count = maxOf(post.likesCount, post.likedByUids.size.toLong())
+                knownPostLikes[post.id] = count
             }
             postsInitialized = true
             return
         }
 
-        myPosts.forEach { post ->
-            val prevLikes = knownPostLikes[post.id]
-            val currentLikes = post.likedByUids.toSet()
-            knownPostLikes[post.id] = currentLikes
+        for (post in myPosts) {
+            val prevCount = knownPostLikes[post.id]
+            val currentCount = maxOf(post.likesCount, post.likedByUids.size.toLong())
+            knownPostLikes[post.id] = currentCount
+            if (prevCount != null && currentCount > prevCount && post.userId == uid) {
+                KindredNotificationHelper.showPostLikeNotification(
+                    context = this,
+                    postId = post.id,
+                    likerName = "Someone",
+                    postPreview = post.caption
+                )
+            }
+        }
+    }
 
-            if (prevLikes != null) {
-                val newlyAdded = (currentLikes - prevLikes).filter { it != uid }
-                newlyAdded.forEach { likerUid ->
-                    resolveDisplayName(db, likerUid, "Kindred Member") { likerName ->
-                        KindredNotificationHelper.showPostLikeNotification(
-                            context = this,
-                            postId = post.id,
-                            likerName = likerName,
-                            postPreview = post.caption
-                        )
-                    }
+    private suspend fun checkNewPostComments(uid: String, myPosts: List<FeedPost>) {
+        val trackedPostIds = myPosts.take(15).map { it.id }.toSet()
+        initializedCommentPosts.retainAll(trackedPostIds)
+
+        for (postId in trackedPostIds) {
+            val comments = d1Api.getFeedPostComments(postId).getOrDefault(emptyList())
+            if (postId !in initializedCommentPosts) {
+                comments.forEach { seenCommentIds += it.id }
+                initializedCommentPosts += postId
+                continue
+            }
+            for (comment in comments) {
+                val createdAtMs = comment.createdAt?.toDate()?.time ?: 0L
+                if (createdAtMs <= serviceStartTimeMs) {
+                    seenCommentIds += comment.id
+                    continue
+                }
+                if (seenCommentIds.add(comment.id) && comment.userId != uid) {
+                    val commenterName = comment.authorName.ifBlank { "Kindred Member" }
+                    KindredNotificationHelper.showPostCommentNotification(
+                        context = this,
+                        postId = postId,
+                        commenterName = commenterName,
+                        commentText = comment.text
+                    )
                 }
             }
         }
     }
 
-    private fun syncPostCommentsListeners(
-        db: FirebaseFirestore,
-        uid: String,
-        myPosts: List<FeedPost>
-    ) {
-        // Track comments on only the most recent posts: each comment listener re-reads
-        // the whole comments subcollection on every change.
-        val trackedPostIds = myPosts.take(MAX_COMMENT_TRACKED_POSTS).map { it.id }.toSet()
-        val removed = commentRegistrations.keys - trackedPostIds
-        removed.forEach { oldPostId ->
-            commentRegistrations.remove(oldPostId)?.remove()
-            initializedCommentPosts.remove(oldPostId)
+    private suspend fun handleFollowsUpdate(uid: String, follows: List<FollowRecord>) {
+        if (!followsInitialized) {
+            follows.forEach { seenFollowIds += it.id }
+            if (follows.isNotEmpty()) {
+                followsInitialized = true
+            }
+            return
         }
 
-        trackedPostIds.forEach { postId ->
-            if (postId !in commentRegistrations) {
-                commentRegistrations[postId] = db.collection("feedPosts")
-                    .document(postId)
-                    .collection("comments")
-                    .addSnapshotListener { commentSnap, commentErr ->
-                        if (commentErr != null) {
-                            Log.w(TAG, "Background comments listener error for $postId", commentErr)
-                            return@addSnapshotListener
-                        }
-                        runCatching {
-                            val comments = commentSnap?.documents?.mapNotNull { doc ->
-                                doc.toObjectSafe<FeedComment>()
-                                    ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
-                            }.orEmpty()
-
-                        if (postId !in initializedCommentPosts) {
-                            comments.forEach { seenCommentIds += it.id }
-                            if (comments.isNotEmpty()) {
-                                initializedCommentPosts += postId
-                            }
-                            return@addSnapshotListener
-                        }
-
-                        comments.forEach { comment ->
-                            val commentCreatedAtMs = comment.createdAt?.toDate()?.time ?: 0L
-                            if (commentCreatedAtMs <= serviceStartTimeMs) {
-                                seenCommentIds += comment.id
-                                return@forEach
-                            }
-                                if (seenCommentIds.add(comment.id) && comment.userId != uid) {
-                                    val commenterName = comment.authorName.ifBlank { "Kindred Member" }
-                                    KindredNotificationHelper.showPostCommentNotification(
-                                        context = this,
-                                        postId = postId,
-                                        commenterName = commenterName,
-                                        commentText = comment.text
-                                    )
-                                }
-                            }
-                        }.onFailure { err ->
-                            Log.w(TAG, "Comments listener processing failed for $postId", err)
-                        }
-                    }
+        for (follow in follows) {
+            val createdAtMs = follow.createdAt?.toDate()?.time ?: 0L
+            if (createdAtMs <= serviceStartTimeMs) {
+                seenFollowIds += follow.id
+                continue
+            }
+            if (seenFollowIds.add(follow.id) && follow.followerUid != uid) {
+                val followerName = resolveDisplayName(
+                    follow.followerUid,
+                    follow.followerName.ifBlank { "Kindred Member" }
+                )
+                KindredNotificationHelper.showSocialNotification(
+                    context = this,
+                    title = "New Follower",
+                    body = "$followerName started following you.",
+                    notificationType = KindredNotificationHelper.TYPE_NEW_FOLLOWER,
+                    tagKey = "follow_${follow.followerUid}"
+                )
             }
         }
     }
 
-    private fun resolveDisplayName(
-        db: FirebaseFirestore,
-        targetUid: String,
-        fallback: String,
-        onResolved: (String) -> Unit
-    ) {
-        db.collection("publicProfiles").document(targetUid).get()
-            .addOnSuccessListener { snap ->
-                val name = snap.getString("displayName")?.takeIf { it.isNotBlank() } ?: fallback
-                onResolved(name)
-            }
-            .addOnFailureListener {
-                onResolved(fallback)
-            }
-    }
-
-    private fun handleCallSessionsUpdate(
-        db: FirebaseFirestore,
-        uid: String,
-        matchId: String,
-        sessions: List<CallSession>
-    ) {
+    private suspend fun handleCallSessionsUpdate(uid: String, sessions: List<CallSession>) {
         val now = System.currentTimeMillis()
         val ringingForMe = sessions.filter { session ->
             if (session.status != "RINGING" || session.calleeUid != uid) return@filter false
             val callCreatedAtMs = session.createdAt?.toDate()?.time ?: 0L
-            if (callCreatedAtMs > 0L && (now - callCreatedAtMs) > 60_000L) {
-                false
-            } else {
-                true
-            }
+            !(callCreatedAtMs > 0L && (now - callCreatedAtMs) > 60_000L)
         }
         val ringingIdsNow = ringingForMe.map { it.id }.toSet()
 
@@ -506,41 +317,31 @@ class KindredBackgroundService : Service() {
             ringtoneController?.stopAll()
         }
 
-        ringingForMe.forEach { session ->
+        for (session in ringingForMe) {
             if (activeRingingCallIds.add(session.id)) {
-                resolveDisplayName(db, session.callerUid, "Kindred Member") { callerName ->
-                    KindredNotificationHelper.showIncomingCallNotification(
-                        context = this,
-                        matchId = matchId,
-                        callId = session.id,
-                        callerName = callerName,
-                        callType = session.callType
-                    )
-                    if (KindredNotificationHelper.activeMatchIdInForeground != matchId) {
-                        ringtoneController?.startIncomingRing()
-                    }
+                val callerName = resolveDisplayName(session.callerUid, "Kindred Member")
+                KindredNotificationHelper.showIncomingCallNotification(
+                    context = this,
+                    matchId = session.matchId,
+                    callId = session.id,
+                    callerName = callerName,
+                    callType = session.callType
+                )
+                if (KindredNotificationHelper.activeMatchIdInForeground != session.matchId) {
+                    ringtoneController?.startIncomingRing()
                 }
             }
         }
     }
 
     override fun onDestroy() {
+        pollingJob?.cancel()
+        pollingJob = null
         storyExpiryTimerJob?.cancel()
         storyExpiryTimerJob = null
         serviceScope.cancel()
-        myStoriesRegistration?.remove()
-        myStoriesRegistration = null
         synchronized(trackedStories) { trackedStories.clear() }
-        matchesRegistration?.remove()
-        matchesRegistration = null
-        myPostsRegistration?.remove()
-        myPostsRegistration = null
-        followsRegistration?.remove()
-        followsRegistration = null
-        callRegistrations.values.forEach { it.remove() }
-        callRegistrations.clear()
-        commentRegistrations.values.forEach { it.remove() }
-        commentRegistrations.clear()
+        displayNameCache.clear()
         activeRingingCallIds.clear()
         knownLastMessageMs.clear()
         knownPostLikes.clear()
@@ -554,11 +355,10 @@ class KindredBackgroundService : Service() {
 
     companion object {
         private const val TAG = "KindredBgService"
+        private const val SYNC_POLL_INTERVAL_MS = 15_000L
         private const val PREFS_NAME = "kindred_background_sync"
         private const val KEY_ENABLED = "background_listener_enabled"
         private const val EXTRA_STARTED_AS_FOREGROUND = "extra_started_as_foreground"
-        private const val MAX_CALL_TRACKED_MATCHES = 10
-        private const val MAX_COMMENT_TRACKED_POSTS = 3
 
         fun isEnabled(context: Context): Boolean {
             return context.applicationContext
@@ -581,8 +381,7 @@ class KindredBackgroundService : Service() {
 
         fun startIfEnabled(context: Context, fromForeground: Boolean = true) {
             // Disabled: Push notifications are handled via KindredMessagingService (FCM),
-            // and in-app updates are handled via ViewModel listeners.
-            // Bypassing service start prevents ForegroundServiceStartNotAllowedException on Android 12+.
+            // and in-app updates are handled via ViewModel Cloudflare D1 pollers.
         }
 
         fun stop(context: Context) {

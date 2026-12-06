@@ -117,7 +117,6 @@ internal fun IncomingCallBanner(
 ) {
     val isVideo = session.callType == "VIDEO"
     val callerName = partner?.displayName ?: "Kindred Match"
-    val flag = partner?.flagEmoji().orEmpty()
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -143,19 +142,11 @@ internal fun IncomingCallBanner(
                 initialsFontSizeSp = 18
             )
             Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = callerName,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    if (flag.isNotBlank()) {
-                        Text(text = flag, style = MaterialTheme.typography.titleMedium)
-                    }
-                }
+                Text(
+                    text = callerName,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
                 Text(
                     text = if (isVideo) "Incoming in-app video call…" else "Incoming in-app voice call…",
                     style = MaterialTheme.typography.bodySmall,
@@ -197,8 +188,6 @@ internal fun FullscreenIncomingCallDialog(
 ) {
     val isVideo = session.callType == "VIDEO"
     val callerName = partner?.displayName ?: "Kindred Match"
-    val flag = partner?.flagEmoji().orEmpty()
-    val locationLabel = partner?.formattedLocation()?.takeIf { it.isNotBlank() }
 
     val pulseTransition = rememberInfiniteTransition(label = "incomingRingPulse")
     val ringScale by pulseTransition.animateFloat(
@@ -274,29 +263,12 @@ internal fun FullscreenIncomingCallDialog(
 
                 Spacer(modifier = Modifier.height(28.dp))
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = callerName,
-                        style = MaterialTheme.typography.displaySmall,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                    if (flag.isNotBlank()) {
-                        Text(text = flag, style = MaterialTheme.typography.headlineMedium)
-                    }
-                }
-
-                if (locationLabel != null) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = locationLabel,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.72f)
-                    )
-                }
+                Text(
+                    text = callerName,
+                    style = MaterialTheme.typography.displaySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
             }
 
             Box(
@@ -417,7 +389,6 @@ internal fun InAppCallOverlay(
     val isPartnerCameraOn = if (isCaller) session.calleeCameraOn else session.callerCameraOn
     val isPartnerMuted = if (isCaller) session.calleeMuted else session.callerMuted
     val partnerName = partner?.displayName ?: "Kindred Match"
-    val partnerFlag = partner?.flagEmoji().orEmpty()
 
     var useFrontCamera by remember { mutableStateOf(true) }
     var speakerOn by remember { mutableStateOf(isVideo) }
@@ -591,20 +562,12 @@ internal fun InAppCallOverlay(
                     )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = partnerName,
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                    if (partnerFlag.isNotBlank()) {
-                        Text(text = partnerFlag, style = MaterialTheme.typography.titleLarge)
-                    }
-                }
+                Text(
+                    text = partnerName,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = buildString {

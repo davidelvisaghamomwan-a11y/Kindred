@@ -112,8 +112,6 @@ class ProfilePhotoCleanupAndCountTest {
             age = 26,
             gender = "Man",
             bio = "Building social apps and hiking outdoors.",
-            cityLabel = "Austin",
-            country = "United States",
             interests = listOf("Tech", "Hiking", "Coffee"),
             photoDataUrl = "https://res.cloudinary.com/demo/image/upload/v1/avatar.jpg",
             profilePhotos = listOf(
@@ -194,9 +192,8 @@ class ProfilePhotoCleanupAndCountTest {
         }
 
         composeTestRule.waitForIdle()
-        // The quick sheet no longer exposes a separate gallery strip or View Photos action.
-        composeTestRule.onAllNodesWithText("Profile Photos (1)").assertCountEquals(0)
-        composeTestRule.onAllNodesWithText("View Photos (1)").assertCountEquals(0)
+        composeTestRule.onNodeWithText("Profile Photos (1)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("View Photos (1)").assertIsDisplayed()
         composeTestRule.onAllNodesWithText("Profile Photos (5)").assertCountEquals(0)
         composeTestRule.onAllNodesWithText("View Photos (5)").assertCountEquals(0)
     }

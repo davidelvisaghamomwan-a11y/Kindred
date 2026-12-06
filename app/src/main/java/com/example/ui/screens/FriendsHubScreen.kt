@@ -273,7 +273,6 @@ private fun FollowUserRowCard(
     onSecondaryRemove: (() -> Unit)? = null,
     primaryTestTag: String
 ) {
-    val flag = profile.flagEmoji()
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -299,15 +298,13 @@ private fun FollowUserRowCard(
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = buildString {
-                        append(profile.displayName)
-                        if (flag.isNotBlank()) append(" $flag")
-                    },
+                    text = profile.displayName,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = profile.formattedLocation().ifBlank { "Kindred Creator" },
+                    text = profile.username.trim().takeIf { it.isNotBlank() }?.let { "@$it" }
+                        ?: "Kindred Creator",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

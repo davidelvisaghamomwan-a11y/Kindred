@@ -140,6 +140,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
 import com.example.model.DiscoveryCandidate
 import com.example.model.FeedComment
@@ -159,7 +160,6 @@ import com.example.ui.components.orderStoriesGroupedByAuthor
 import com.example.ui.theme.CoralRose
 import com.example.ui.theme.EmeraldMint
 import com.example.ui.theme.GrandHotelFamily
-import com.example.util.CountryFlagHelper
 import com.example.util.LocationAndGeoHelper
 import com.example.util.MediaImageHelper
 import com.example.util.PreparedVideoUpload
@@ -505,10 +505,14 @@ fun HomeFeedScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Live Firestore snapshot listeners already push new posts, stories and reels.
-    // The former 20-second server poll re-read up to ~185 documents per cycle and
-    // exhausted the free daily read quota, so it has been removed. Pull-to-refresh
-    // and the one-shot refresh on resume still work.
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(20_000L)
+                onAutoRefreshFeed()
+            }
+        }
+    }
 
     val currentTopKey = displayedTimelineItems.firstOrNull()?.key
     LaunchedEffect(currentTopKey, feedListState.firstVisibleItemIndex) {
@@ -1150,7 +1154,6 @@ fun HomeFeedScreen(
                 userId = vidPost.userId,
                 authorName = vidPost.authorName,
                 authorPhoto = vidPost.authorPhoto,
-                authorCountry = vidPost.authorCountry,
                 caption = vidPost.caption,
                 mediaType = "VIDEO",
                 mediaDataUrl = vidPost.mediaDataUrl,
@@ -1219,7 +1222,6 @@ private fun SuggestedPeopleStrip(
         ) {
             items(peopleToKnow, key = { it.profile.userId }) { candidate ->
                 val person = candidate.profile
-                val flag = person.flagEmoji()
                 val isFollowingPerson = isFollowingUid(person.userId)
                 Card(
                     shape = RoundedCornerShape(14.dp),
@@ -1244,23 +1246,22 @@ private fun SuggestedPeopleStrip(
                             initialsFontSizeSp = 20
                         )
                         Text(
-                            text = buildString {
-                                append("${person.displayName}, ${person.age}")
-                                if (flag.isNotBlank()) append(" $flag")
-                            },
+                            text = "${person.displayName}, ${person.age}",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = person.bio.ifBlank { person.formattedLocation() },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center
-                        )
+                        if (person.bio.isNotBlank()) {
+                            Text(
+                                text = person.bio,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                         val followBtnLabel = if (isFollowingPerson) "Following" else "Follow"
                         FilledTonalButton(
                             onClick = { onToggleFollow(person) },
@@ -1516,8 +1517,6 @@ private fun HomeReelPostCard(
     val displayAuthorName = authorProfile?.displayName?.takeIf { it.isNotBlank() }
         ?: reel.authorName.ifBlank { "Kindred Member" }
     val displayAuthorPhoto = authorProfile?.activeProfilePhotoUrl() ?: reel.authorPhoto
-    val displayCountry = authorProfile?.country?.takeIf { it.isNotBlank() } ?: reel.authorCountry.orEmpty()
-    val flag = CountryFlagHelper.flagEmojiForCountry(displayCountry)
 
     val timeLabel = remember(reel.createdAt) {
         reel.createdAt?.toDate()?.let { date ->
@@ -1936,10 +1935,7 @@ private fun HomeReelPostCard(
                         )
 
                         Text(
-                            text = buildString {
-                                append(displayAuthorName)
-                                if (flag.isNotBlank()) append(" $flag")
-                            },
+                            text = displayAuthorName,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,

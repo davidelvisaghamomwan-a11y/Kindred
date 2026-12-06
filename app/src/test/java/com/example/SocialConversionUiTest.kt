@@ -150,9 +150,9 @@ class SocialConversionUiTest {
 
     @Test
     fun friendsHubScreen_supportsFollowersFollowingAndSuggestedTabs() {
-        val follower = PublicProfile(userId = "u_f1", displayName = "Jordan Patel", cityLabel = "Austin")
-        val following = PublicProfile(userId = "u_f2", displayName = "Sora Takahashi", cityLabel = "Tokyo")
-        val suggested = PublicProfile(userId = "u_s1", displayName = "Nadia K", cityLabel = "Paris")
+        val follower = PublicProfile(userId = "u_f1", displayName = "Jordan Patel")
+        val following = PublicProfile(userId = "u_f2", displayName = "Sora Takahashi")
+        val suggested = PublicProfile(userId = "u_s1", displayName = "Nadia K")
 
         var toggledUid: String? = null
         var removedFollowerUid: String? = null
@@ -201,7 +201,7 @@ class SocialConversionUiTest {
 
     @Test
     fun matchesAndChatScreen_allowsMessagingFollowingWithoutMatch() {
-        val followedCreator = PublicProfile(userId = "creator_1", displayName = "Clara Vance", cityLabel = "Berlin")
+        val followedCreator = PublicProfile(userId = "creator_1", displayName = "Clara Vance")
         var messagedProfileId: String? = null
 
         composeTestRule.setContent {
@@ -232,7 +232,7 @@ class SocialConversionUiTest {
 
     @Test
     fun exploreSearchScreen_showsActiveUsersStripAndFollowSearchRow() {
-        val activeUser = PublicProfile(userId = "u_active", displayName = "Kai Rivera", cityLabel = "Miami")
+        val activeUser = PublicProfile(userId = "u_active", displayName = "Kai Rivera")
         var followedUid: String? = null
 
         composeTestRule.setContent {
@@ -413,7 +413,7 @@ class SocialConversionUiTest {
                         videos = listOf(video),
                         onDeleteVideo = { deletedVideoId = it },
                         onBack = {},
-                        onSaveChanges = { _, _, _, _, _ -> },
+                        onSaveChanges = { _, _, _ -> },
                         onStatusMessage = {}
                     )
                 }

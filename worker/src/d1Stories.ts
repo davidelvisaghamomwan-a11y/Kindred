@@ -1,209 +1,331 @@
-import { extractBearerToken, verifyFirebaseIdToken } from "./firebaseAuth.ts";
+import {
+  asCleanString,
+  asOptionalInt,
+  getBlockedUidSet,
+  isAdminEmail,
+  jsonOk,
+  parseJsonStringArray,
+  readJsonObject,
+  requireDb,
+  requireValidId,
+  validateR2StoragePathOwnedOrEmpty,
+  validateSafeMediaUrlOrEmpty,
+} from "./d1Utils.ts";
 import { HttpError } from "./types.ts";
-import { sanitizeD1AuthorFields } from "./d1Posts.ts";
 import type { Env, VerifiedFirebaseUser } from "./types.ts";
 
-interface StoryDeps {
-  nowMs: number;
-  nowSec?: () => number;
-  fetcher?: typeof fetch;
-  overrideKeyByKid?: (kid: string) => Promise<CryptoKey | null>;
-  isStaff?: (uid: string, email?: string, emailVerified?: boolean) => Promise<boolean>;
-}
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
-  status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" },
-});
-const iso = (ms: number) => new Date(ms).toISOString();
-const STORY_TTL_MS = 86_400_000;
-function parse(value: unknown): Record<string, unknown> {
-  if (typeof value !== "string") return {};
-  try { const data = JSON.parse(value); return data && typeof data === "object" && !Array.isArray(data) ? data : {}; } catch { return {}; }
-}
-export function isD1StoryStorageKey(uid: string, value: unknown): value is string {
-  return typeof value === "string" && value.length <= 1024 && value.startsWith(`users/${uid}/stories/`) &&
-    !value.includes("..") && !value.includes("//") && !value.includes("\\") && !value.startsWith("/") &&
-    !/^data:/i.test(value) && !/^https?:\/\//i.test(value) &&
-    value.split("/").every(part => /^[A-Za-z0-9._-]+$/.test(part) && part !== "." && part !== "..");
-}
-export function d1StoryIsActive(expiresAtMs: unknown, nowMs: number): boolean {
-  return typeof expiresAtMs === "number" && Number.isFinite(expiresAtMs) && expiresAtMs > nowMs;
-}
-export async function getD1HighlightedStoryMediaKeys(db: D1Database, ownerUid: string): Promise<Set<string>> {
-  const rows = await db.prepare("SELECT payload FROM story_highlights WHERE owner_uid=?").bind(ownerUid).all<{payload:string}>();
-  const keys = new Set<string>();
-  for (const row of rows.results) {
-    const highlight = parse(row.payload);
-    if (isD1StoryStorageKey(ownerUid,highlight.coverStoragePath)) keys.add(highlight.coverStoragePath);
-    if (!Array.isArray(highlight.storyItems)) continue;
-    for (const item of highlight.storyItems) {
-      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-      const story = item as Record<string,unknown>;
-      if (isD1StoryStorageKey(ownerUid,story.mediaStoragePath)) keys.add(story.mediaStoragePath);
-      if (isD1StoryStorageKey(ownerUid,story.thumbnailStoragePath)) keys.add(story.thumbnailStoragePath);
-    }
-  }
-  return keys;
-}
-async function authenticate(request: Request, env: Env, deps: StoryDeps): Promise<VerifiedFirebaseUser> {
-  if (!env.FIREBASE_PROJECT_ID?.trim()) throw new HttpError(500, "SERVER_MISCONFIGURED", "Firebase project is not configured.");
-  return verifyFirebaseIdToken(extractBearerToken(request), {
-    projectId: env.FIREBASE_PROJECT_ID, nowSec: deps.nowSec?.(), fetcher: deps.fetcher, overrideKeyByKid: deps.overrideKeyByKid,
-  });
-}
-async function isStaff(deps: StoryDeps, user: VerifiedFirebaseUser): Promise<boolean> {
-  return deps.isStaff ? deps.isStaff(user.uid, user.email, user.emailVerified) : false;
-}
-async function isBlocked(db: D1Database, a: string, b: string): Promise<boolean> {
-  return Boolean(await db.prepare("SELECT 1 FROM blocks WHERE (blocker_uid=? AND blocked_uid=?) OR (blocker_uid=? AND blocked_uid=?) LIMIT 1").bind(a,b,b,a).first());
-}
-async function canReadAuthor(db: D1Database, viewer: string, owner: string, staff: boolean): Promise<boolean> {
-  if (viewer === owner || staff) return true;
-  if (await isBlocked(db,viewer,owner)) return false;
-  const p = await db.prepare("SELECT photos_visibility,videos_visibility,info_visibility,discoverable,suspended FROM public_profiles WHERE uid=?").bind(owner).first<{
-    photos_visibility:string;videos_visibility:string;info_visibility:string;discoverable:number;suspended:number;
-  }>();
-  if (!p || p.suspended === 1) return false;
-  const privateAccount = p.photos_visibility !== "EVERYONE" && p.videos_visibility !== "EVERYONE" && p.info_visibility !== "EVERYONE";
-  if (!privateAccount && p.discoverable !== 0) return true;
-  return Boolean(await db.prepare("SELECT 1 FROM follows WHERE follower_uid=? AND following_uid=?").bind(viewer,owner).first());
-}
-async function canReadStory(db: D1Database, viewer: string, story: {author_uid:string;test_community_id:string|null}, staff: boolean): Promise<boolean> {
-  if (staff) return true;
-  if (await isBlocked(db,viewer,story.author_uid)) return false;
-  if (!await canReadAuthor(db,viewer,story.author_uid,false)) return false;
-  if (story.test_community_id) {
-    const member = await db.prepare("SELECT 1 FROM test_community_members WHERE community_id=? AND user_uid=?").bind(story.test_community_id,viewer).first();
-    if (!member) return false;
-  }
-  return true;
-}
-export async function handleD1StoryRequest(request: Request, env: Env, deps: StoryDeps): Promise<Response> {
-  if (!env.DB) throw new HttpError(503,"D1_NOT_CONFIGURED","D1 database binding DB is not available.");
-  const user = await authenticate(request,env,deps);
-  const db = env.DB, url = new URL(request.url), path = url.pathname, method = request.method.toUpperCase();
-  const staff = await isStaff(deps,user);
-
-  if (path === "/v1/stories" && method === "POST") {
-    const body = await request.json().catch(()=>null) as Record<string,unknown>|null;
-    if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400,"INVALID_BODY","A story object is required.");
-    const profileRow = await db.prepare("SELECT payload FROM public_profiles WHERE uid=?").bind(user.uid).first<{payload:string}>();
-    if (!profileRow) throw new HttpError(409,"PROFILE_REQUIRED","Complete your profile before posting a story.");
-    const profile = parse(profileRow.payload);
-    if (profile.suspended === true) throw new HttpError(403,"ACCOUNT_SUSPENDED","This account cannot publish stories.");
-    const mediaType = typeof body.mediaType === "string" ? body.mediaType.toUpperCase() : "";
-    if (mediaType !== "PHOTO" && mediaType !== "VIDEO") throw new HttpError(400,"INVALID_MEDIA_TYPE","Stories must be a photo or video.");
-    if (!isD1StoryStorageKey(user.uid,body.mediaStoragePath)) throw new HttpError(400,"INVALID_MEDIA_REFERENCE","Story media must use your own R2 stories folder.");
-    if (body.thumbnailStoragePath != null && !isD1StoryStorageKey(user.uid,body.thumbnailStoragePath)) throw new HttpError(400,"INVALID_MEDIA_REFERENCE","Story thumbnail must use your own R2 stories folder.");
-    if (typeof body.mediaDataUrl === "string" && /^data:/i.test(body.mediaDataUrl)) throw new HttpError(413,"INLINE_MEDIA_NOT_ALLOWED","Upload story media to Cloudflare R2 first.");
-    if (typeof body.caption === "string" && body.caption.length > 300) throw new HttpError(400,"CAPTION_TOO_LONG","Story captions cannot exceed 300 characters.");
-    const mediaKey = body.mediaStoragePath;
-    if (!await env.KINDRED_PUBLIC.head(mediaKey)) throw new HttpError(400,"MEDIA_NOT_FOUND","Story media was not found in your public R2 bucket.");
-    const thumbnailKey = typeof body.thumbnailStoragePath === "string" ? body.thumbnailStoragePath : null;
-    if (thumbnailKey && !await env.KINDRED_PUBLIC.head(thumbnailKey)) throw new HttpError(400,"MEDIA_NOT_FOUND","Story thumbnail was not found in your public R2 bucket.");
-    const id = crypto.randomUUID(), now = deps.nowMs, expiresAtMs = now + STORY_TTL_MS;
-    const payload = {
-      userId:user.uid, authorName:String(profile.displayName??"").slice(0,40),
-      authorPhoto:typeof profile.photoStoragePath==="string"?profile.photoStoragePath:null,
-      authorCountry:typeof profile.country==="string"?profile.country:null,
-      mediaType, mediaStoragePath:mediaKey, thumbnailStoragePath:thumbnailKey,
-      caption:typeof body.caption==="string"?body.caption:null,
-      mediaDurationSec:Math.max(0,Math.min(3600,Number(body.mediaDurationSec??0)||0)),
-      chunkCount:0, viewerUids:[], likedByUids:[], expiresAtMs,
-      isTestAccount:profile.isTestAccount===true,
-      testCommunityId:typeof profile.testCommunityId==="string"?profile.testCommunityId:"",
-      createdAt:iso(now),
-    };
-    await db.batch([
-      db.prepare("INSERT INTO stories(id,author_uid,media_type,expires_at,expires_at_ms,test_community_id,created_at,payload) VALUES(?,?,?,?,?,?,?,?)")
-        .bind(id,user.uid,mediaType,iso(expiresAtMs),expiresAtMs,payload.testCommunityId||null,iso(now),JSON.stringify(payload)),
-      db.prepare("INSERT INTO story_views(story_id,viewer_uid,viewed_at) VALUES(?,?,?)").bind(id,user.uid,iso(now)),
-    ]);
-    return json({ok:true,id,story:payload},201);
-  }
-
-  if (path === "/v1/stories" && method === "GET") {
-    const authorUid = url.searchParams.get("authorUid")?.trim() || null;
-    if (authorUid && authorUid.length > 128) throw new HttpError(400,"INVALID_AUTHOR","Invalid story author.");
-    const rows = await db.prepare(
-      `SELECT id,author_uid,test_community_id,expires_at_ms,created_at,payload FROM stories WHERE expires_at_ms>? ${authorUid ? "AND author_uid=?" : ""} ORDER BY created_at DESC LIMIT 100`
-    ).bind(deps.nowMs,...(authorUid?[authorUid]:[])).all<{id:string;author_uid:string;test_community_id:string|null;expires_at_ms:number;created_at:string;payload:string}>();
-    const stories = [];
-    for (const row of rows.results) {
-      if (!await canReadStory(db,user.uid,row,staff)) continue;
-      const viewed = await db.prepare("SELECT 1 FROM story_views WHERE story_id=? AND viewer_uid=?").bind(row.id,user.uid).first();
-      const liked = await db.prepare("SELECT 1 FROM story_likes WHERE story_id=? AND user_uid=?").bind(row.id,user.uid).first();
-      const views = await db.prepare("SELECT COUNT(*) AS count FROM story_views WHERE story_id=?").bind(row.id).first<{count:number}>();
-      const likes = await db.prepare("SELECT COUNT(*) AS count FROM story_likes WHERE story_id=?").bind(row.id).first<{count:number}>();
-      const payload = await sanitizeD1AuthorFields(db,user.uid,row.author_uid,parse(row.payload),staff);
-      stories.push({id:row.id,...payload,viewedByMe:Boolean(viewed),likedByMe:Boolean(liked),viewCount:Number(views?.count??0),likeCount:Number(likes?.count??0),createdAt:row.created_at});
-    }
-    return json({ok:true,stories});
-  }
-
-  const match = path.match(/^\/v1\/stories\/([^/]+)(?:\/(view|like))?$/);
-  if (!match) throw new HttpError(404,"NOT_FOUND","Story route not found.");
-  const id = decodeURIComponent(match[1]);
-  if (!id || id.length>128) throw new HttpError(400,"INVALID_STORY_ID","Invalid story identifier.");
-  const action = match[2]??"";
-  const story = await db.prepare("SELECT id,author_uid,test_community_id,expires_at_ms,created_at,payload FROM stories WHERE id=?").bind(id)
-    .first<{id:string;author_uid:string;test_community_id:string|null;expires_at_ms:number;created_at:string;payload:string}>();
-  if (!story || !d1StoryIsActive(story.expires_at_ms,deps.nowMs)) throw new HttpError(404,"NOT_FOUND","Story not found.");
-  if (!await canReadStory(db,user.uid,story,staff)) throw new HttpError(404,"NOT_FOUND","Story not found.");
-
-  if (action === "view" && method === "POST") {
-    await db.prepare("INSERT OR IGNORE INTO story_views(story_id,viewer_uid,viewed_at) VALUES(?,?,?)").bind(id,user.uid,iso(deps.nowMs)).run();
-    const count = await db.prepare("SELECT COUNT(*) AS count FROM story_views WHERE story_id=?").bind(id).first<{count:number}>();
-    return json({ok:true,viewed:true,viewCount:Number(count?.count??0)});
-  }
-  if (action === "like" && method === "PUT") {
-    const body = await request.json().catch(()=>null) as {liked?:unknown}|null;
-    if (!body || typeof body.liked!=="boolean") throw new HttpError(400,"INVALID_BODY","A boolean liked value is required.");
-    if (body.liked) await db.prepare("INSERT OR IGNORE INTO story_likes(story_id,user_uid,created_at) VALUES(?,?,?)").bind(id,user.uid,iso(deps.nowMs)).run();
-    else await db.prepare("DELETE FROM story_likes WHERE story_id=? AND user_uid=?").bind(id,user.uid).run();
-    const count = await db.prepare("SELECT COUNT(*) AS count FROM story_likes WHERE story_id=?").bind(id).first<{count:number}>();
-    return json({ok:true,liked:body.liked,likeCount:Number(count?.count??0)});
-  }
-  if (!action && method === "DELETE") {
-    if (story.author_uid!==user.uid && !staff) throw new HttpError(403,"FORBIDDEN","Only the story owner or authorised staff can delete this story.");
-    const payload = parse(story.payload);
-    const keys = [payload.mediaStoragePath,payload.thumbnailStoragePath].filter((x):x is string=>typeof x==="string"&&isD1StoryStorageKey(story.author_uid,x));
-    const highlightedKeys = await getD1HighlightedStoryMediaKeys(db,story.author_uid);
-    const removableKeys = keys.filter(key=>!highlightedKeys.has(key));
-    await db.prepare("DELETE FROM stories WHERE id=?").bind(id).run();
-    if (removableKeys.length) await env.KINDRED_PUBLIC.delete(removableKeys);
-    if (story.author_uid!==user.uid && staff) {
-      const now=iso(deps.nowMs);
-      await db.batch([
-        db.prepare("INSERT INTO admin_activity_log(id,actor_uid,target_uid,created_at,payload) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(),user.uid,story.author_uid,now,JSON.stringify({action:"DELETE_STORY",contentId:id,contentType:"STORY"})),
-        db.prepare("INSERT INTO moderation_notices(id,target_uid,moderator_uid,is_read,created_at,payload) VALUES(?,?,?,?,?,?)").bind(crypto.randomUUID(),story.author_uid,user.uid,0,now,JSON.stringify({contentType:"STORY",contentId:id,reason:"Removed by moderation"})),
-      ]);
-    }
-    return json({ok:true,deleted:true});
-  }
-  throw new HttpError(405,"METHOD_NOT_ALLOWED","Method not allowed for this story route.");
-}
-
-/** Purges expired story rows and their owner-scoped public R2 media in bounded batches. */
-export async function purgeExpiredD1Stories(env: Env, nowMs: number, batchSize = 100): Promise<number> {
-  if (!env.DB) return 0;
-  const limit = Math.max(1, Math.min(250, Math.floor(batchSize)));
-  const rows = await env.DB.prepare(
-    "SELECT id,author_uid,payload FROM stories WHERE expires_at_ms<=? ORDER BY expires_at_ms ASC LIMIT ?"
-  ).bind(nowMs,limit).all<{id:string;author_uid:string;payload:string}>();
-  let purged = 0;
-  for (const row of rows.results) {
-    const payload = parse(row.payload);
-    const keys = [payload.mediaStoragePath,payload.thumbnailStoragePath]
-      .filter((key): key is string => isD1StoryStorageKey(row.author_uid,key));
+function mapStoryRow(
+  row: Record<string, unknown>,
+  viewerUids: string[],
+  likeUids: string[],
+  commentCount: number
+): Record<string, unknown> {
+  let stickers: unknown[] = [];
+  if (typeof row.stickers_json === "string" && row.stickers_json.trim()) {
     try {
-      const highlightedKeys = await getD1HighlightedStoryMediaKeys(env.DB,row.author_uid);
-      const removableKeys = keys.filter(key=>!highlightedKeys.has(key));
-      if (removableKeys.length) await env.KINDRED_PUBLIC.delete(removableKeys);
-      await env.DB.prepare("DELETE FROM stories WHERE id=? AND expires_at_ms<=?").bind(row.id,nowMs).run();
-      purged++;
+      const parsed = JSON.parse(row.stickers_json);
+      if (Array.isArray(parsed)) stickers = parsed;
     } catch {
-      // Keep the expired row for the next scheduled retry if R2 cleanup fails.
+      stickers = [];
     }
   }
-  return purged;
+  return {
+    id: String(row.id ?? ""),
+    userId: String(row.user_id ?? ""),
+    authorName: String(row.author_name ?? ""),
+    authorPhotoUrl: String(row.author_photo_url ?? ""),
+    authorVerified: Boolean(row.author_verified),
+    mediaType: String(row.media_type ?? "PHOTO"),
+    mediaUrl: String(row.media_url ?? ""),
+    mediaStoragePath: String(row.media_storage_path ?? ""),
+    thumbnailUrl: String(row.thumbnail_url ?? ""),
+    caption: String(row.caption ?? ""),
+    stickers,
+    durationMs: Number(row.duration_ms ?? 0),
+    viewerUids,
+    likedByUids: likeUids,
+    likeCount: likeUids.length,
+    commentCount,
+    createdAtMs: Number(row.created_at_ms ?? 0),
+    expiresAtMs: Number(row.expires_at_ms ?? 0),
+  };
+}
+
+export async function handleStoryRoutes(
+  request: Request,
+  env: Env,
+  user: VerifiedFirebaseUser,
+  path: string,
+  method: string,
+  nowMs: number
+): Promise<Response | null> {
+  const db = requireDb(env);
+  const isAdmin = isAdminEmail(user.email, env);
+
+  // Active stories list (not expired)
+  if (path === "/api/v1/stories" && method === "GET") {
+    const blocked = await getBlockedUidSet(db, user.uid);
+    const storyRows = await db
+      .prepare(`SELECT * FROM stories WHERE expires_at_ms > ? ORDER BY created_at_ms DESC LIMIT 150`)
+      .bind(nowMs)
+      .all<Record<string, unknown>>();
+
+    const storyIds = storyRows.results.map((r) => String(r.id ?? "")).filter(Boolean);
+    const viewersMap = new Map<string, string[]>();
+    const likesMap = new Map<string, string[]>();
+    const commentCountMap = new Map<string, number>();
+
+    if (storyIds.length > 0) {
+      const viewsRows = await db
+        .prepare(`SELECT story_id, viewer_uid FROM story_views`)
+        .all<{ story_id: string; viewer_uid: string }>();
+      for (const v of viewsRows.results) {
+        const list = viewersMap.get(v.story_id) ?? [];
+        list.push(v.viewer_uid);
+        viewersMap.set(v.story_id, list);
+      }
+
+      const likeRows = await db
+        .prepare(`SELECT story_id, user_id FROM story_likes`)
+        .all<{ story_id: string; user_id: string }>();
+      for (const l of likeRows.results) {
+        const list = likesMap.get(l.story_id) ?? [];
+        list.push(l.user_id);
+        likesMap.set(l.story_id, list);
+      }
+
+      const cRows = await db
+        .prepare(`SELECT story_id, COUNT(*) AS cnt FROM story_comments GROUP BY story_id`)
+        .all<{ story_id: string; cnt: number }>();
+      for (const c of cRows.results) {
+        commentCountMap.set(c.story_id, Number(c.cnt ?? 0));
+      }
+    }
+
+    const stories = storyRows.results
+      .filter((r) => !blocked.has(String(r.user_id ?? "")))
+      .map((r) => {
+        const sid = String(r.id ?? "");
+        return mapStoryRow(
+          r,
+          viewersMap.get(sid) ?? [],
+          likesMap.get(sid) ?? [],
+          commentCountMap.get(sid) ?? 0
+        );
+      });
+
+    return jsonOk({ ok: true, stories });
+  }
+
+  // Archive stories for a specific user
+  if (path.startsWith("/api/v1/stories/archive/") && method === "GET") {
+    const targetUid = requireValidId(decodeURIComponent(path.slice("/api/v1/stories/archive/".length)), "userId");
+    const rows = await db
+      .prepare(`SELECT * FROM stories WHERE user_id = ? ORDER BY created_at_ms DESC LIMIT 100`)
+      .bind(targetUid)
+      .all<Record<string, unknown>>();
+    return jsonOk({
+      ok: true,
+      stories: rows.results.map((r) => mapStoryRow(r, [], [], 0)),
+    });
+  }
+
+  // Purge expired stories (>24h)
+  if (path === "/api/v1/stories/purge-expired" && method === "POST") {
+    const expired = await db
+      .prepare(`SELECT id FROM stories WHERE expires_at_ms <= ? LIMIT 100`)
+      .bind(nowMs)
+      .all<{ id: string }>();
+    const ids = expired.results.map((r) => r.id);
+    if (ids.length > 0) {
+      await db.batch(
+        ids.flatMap((id) => [
+          db.prepare(`DELETE FROM stories WHERE id = ?`).bind(id),
+          db.prepare(`DELETE FROM story_views WHERE story_id = ?`).bind(id),
+          db.prepare(`DELETE FROM story_likes WHERE story_id = ?`).bind(id),
+          db.prepare(`DELETE FROM story_comments WHERE story_id = ?`).bind(id),
+        ])
+      );
+    }
+    return jsonOk({ ok: true, purgedCount: ids.length });
+  }
+
+  // Create story
+  if (path === "/api/v1/stories" && method === "POST") {
+    const body = await readJsonObject(request);
+    const storyId = requireValidId(asCleanString(body.id, 128) || `story_${crypto.randomUUID()}`, "storyId");
+    const mediaType = asCleanString(body.mediaType, 24) || "PHOTO";
+    const mediaUrl = validateSafeMediaUrlOrEmpty(body.mediaUrl, "mediaUrl");
+    const mediaStoragePath = validateR2StoragePathOwnedOrEmpty(body.mediaStoragePath, user.uid, "mediaStoragePath");
+    const thumbnailUrl = validateSafeMediaUrlOrEmpty(body.thumbnailUrl, "thumbnailUrl");
+    if (!mediaUrl && !mediaStoragePath) {
+      throw new HttpError(400, "MISSING_MEDIA", "Story requires an R2 mediaUrl or mediaStoragePath.");
+    }
+    const stickersJson = Array.isArray(body.stickers) ? JSON.stringify(body.stickers.slice(0, 20)) : "[]";
+    const expiresAtMs = asOptionalInt(body.expiresAtMs, nowMs + 24 * 60 * 60 * 1000);
+
+    const profileRow = await db
+      .prepare(`SELECT display_name, profile_photos_json, is_verified FROM profiles WHERE user_id = ? LIMIT 1`)
+      .bind(user.uid)
+      .first<Record<string, unknown>>();
+    const photos = profileRow ? parseJsonStringArray(profileRow.profile_photos_json) : [];
+
+    await db
+      .prepare(
+        `INSERT INTO stories (
+          id, user_id, author_name, author_photo_url, author_verified, media_type,
+          media_url, media_storage_path, thumbnail_url, caption, stickers_json,
+          duration_ms, created_at_ms, expires_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        storyId,
+        user.uid,
+        asCleanString(body.authorName, 80) || String(profileRow?.display_name ?? "") || "Kindred Member",
+        validateSafeMediaUrlOrEmpty(body.authorPhotoUrl, "authorPhotoUrl") || photos[0] || "",
+        Number(profileRow?.is_verified ?? 0),
+        mediaType,
+        mediaUrl,
+        mediaStoragePath,
+        thumbnailUrl,
+        asCleanString(body.caption, 1000),
+        stickersJson,
+        Math.max(0, asOptionalInt(body.durationMs, 0)),
+        nowMs,
+        expiresAtMs
+      )
+      .run();
+
+    const inserted = await db.prepare(`SELECT * FROM stories WHERE id = ? LIMIT 1`).bind(storyId).first<Record<string, unknown>>();
+    return jsonOk({ ok: true, story: inserted ? mapStoryRow(inserted, [], [], 0) : null }, 201);
+  }
+
+  // Story actions: /api/v1/stories/:id[/view|/like|/comments]
+  if (path.startsWith("/api/v1/stories/")) {
+    const rest = path.slice("/api/v1/stories/".length);
+    const parts = rest.split("/");
+    const storyId = requireValidId(decodeURIComponent(parts[0] ?? ""), "storyId");
+    const sub = parts[1] ?? "";
+
+    if (!sub && method === "DELETE") {
+      const existing = await db.prepare(`SELECT user_id FROM stories WHERE id = ? LIMIT 1`).bind(storyId).first<{ user_id: string }>();
+      if (!existing) throw new HttpError(404, "NOT_FOUND", "Story not found.");
+      if (existing.user_id !== user.uid && !isAdmin) {
+        throw new HttpError(403, "FORBIDDEN", "Only the story author or a moderator can delete this story.");
+      }
+      await db.batch([
+        db.prepare(`DELETE FROM stories WHERE id = ?`).bind(storyId),
+        db.prepare(`DELETE FROM story_views WHERE story_id = ?`).bind(storyId),
+        db.prepare(`DELETE FROM story_likes WHERE story_id = ?`).bind(storyId),
+        db.prepare(`DELETE FROM story_comments WHERE story_id = ?`).bind(storyId),
+      ]);
+      return jsonOk({ ok: true, deleted: true, storyId });
+    }
+
+    if (sub === "view" && method === "POST") {
+      await db
+        .prepare(`INSERT OR IGNORE INTO story_views (id, story_id, viewer_uid, viewed_at_ms) VALUES (?, ?, ?, ?)`)
+        .bind(`${storyId}_${user.uid}`, storyId, user.uid, nowMs)
+        .run();
+      const views = await db
+        .prepare(`SELECT viewer_uid, viewed_at_ms FROM story_views WHERE story_id = ? ORDER BY viewed_at_ms DESC`)
+        .bind(storyId)
+        .all<{ viewer_uid: string; viewed_at_ms: number }>();
+      return jsonOk({
+        ok: true,
+        storyId,
+        viewerUids: views.results.map((v) => v.viewer_uid),
+      });
+    }
+
+    if (sub === "like" && method === "POST") {
+      const likeId = `${storyId}_${user.uid}`;
+      const existing = await db.prepare(`SELECT 1 AS ok FROM story_likes WHERE id = ? LIMIT 1`).bind(likeId).first();
+      if (existing) {
+        await db.prepare(`DELETE FROM story_likes WHERE id = ?`).bind(likeId).run();
+        return jsonOk({ ok: true, liked: false, storyId });
+      }
+      await db
+        .prepare(`INSERT INTO story_likes (id, story_id, user_id, created_at_ms) VALUES (?, ?, ?, ?)`)
+        .bind(likeId, storyId, user.uid, nowMs)
+        .run();
+      return jsonOk({ ok: true, liked: true, storyId });
+    }
+
+    if (sub === "comments") {
+      if (method === "GET") {
+        const rows = await db
+          .prepare(`SELECT * FROM story_comments WHERE story_id = ? ORDER BY created_at_ms ASC LIMIT 200`)
+          .bind(storyId)
+          .all<Record<string, unknown>>();
+        return jsonOk({
+          ok: true,
+          comments: rows.results.map((r) => ({
+            id: String(r.id ?? ""),
+            storyId: String(r.story_id ?? storyId),
+            userId: String(r.user_id ?? ""),
+            authorName: String(r.author_name ?? ""),
+            authorPhotoUrl: String(r.author_photo_url ?? ""),
+            text: String(r.text ?? ""),
+            createdAtMs: Number(r.created_at_ms ?? 0),
+          })),
+        });
+      }
+
+      if (method === "POST") {
+        const body = await readJsonObject(request);
+        const text = asCleanString(body.text, 500);
+        if (!text) throw new HttpError(400, "EMPTY_COMMENT", "Story comment cannot be empty.");
+        const commentId = requireValidId(asCleanString(body.id, 128) || `scmt_${crypto.randomUUID()}`, "commentId");
+        const profileRow = await db
+          .prepare(`SELECT display_name, profile_photos_json FROM profiles WHERE user_id = ? LIMIT 1`)
+          .bind(user.uid)
+          .first<Record<string, unknown>>();
+        const photos = profileRow ? parseJsonStringArray(profileRow.profile_photos_json) : [];
+        await db
+          .prepare(
+            `INSERT INTO story_comments (id, story_id, user_id, author_name, author_photo_url, text, created_at_ms)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            commentId,
+            storyId,
+            user.uid,
+            asCleanString(body.authorName, 80) || String(profileRow?.display_name ?? "") || "Kindred Member",
+            photos[0] || "",
+            text,
+            nowMs
+          )
+          .run();
+        return jsonOk({
+          ok: true,
+          comment: {
+            id: commentId,
+            storyId,
+            userId: user.uid,
+            authorName: asCleanString(body.authorName, 80) || String(profileRow?.display_name ?? "") || "Kindred Member",
+            authorPhotoUrl: photos[0] || "",
+            text,
+            createdAtMs: nowMs,
+          },
+        }, 201);
+      }
+
+      if (method === "DELETE" && parts[2]) {
+        const commentId = requireValidId(decodeURIComponent(parts[2]), "commentId");
+        const cRow = await db
+          .prepare(`SELECT user_id FROM story_comments WHERE id = ? AND story_id = ? LIMIT 1`)
+          .bind(commentId, storyId)
+          .first<{ user_id: string }>();
+        if (!cRow) throw new HttpError(404, "NOT_FOUND", "Story comment not found.");
+        if (cRow.user_id !== user.uid && !isAdmin) {
+          throw new HttpError(403, "FORBIDDEN", "Only the author or a moderator can delete this story comment.");
+        }
+        await db.prepare(`DELETE FROM story_comments WHERE id = ?`).bind(commentId).run();
+        return jsonOk({ ok: true, deleted: true, commentId });
+      }
+    }
+  }
+
+  return null;
 }

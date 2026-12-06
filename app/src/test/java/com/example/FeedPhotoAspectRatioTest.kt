@@ -106,16 +106,16 @@ class FeedPhotoAspectRatioTest {
     }
 
     @Test
-    fun feedPostCard_keepsStableFourByFiveFrameForPortraitLandscapeAndSquarePhotos() {
+    fun feedPostCard_keepsCompletePortraitLandscapeAndSquarePhotos() {
         val portrait = photoPost("photo_portrait_9x16", photoDataUrl(1080, 1920))
         val landscape = photoPost("photo_landscape_16x9", photoDataUrl(1920, 1080))
         val square = photoPost("photo_square_1x1", photoDataUrl(1080, 1080))
 
         renderCards(listOf(portrait, landscape, square))
 
-        assertMediaRatio(portrait, 4f / 5f)
-        assertMediaRatio(landscape, 4f / 5f)
-        assertMediaRatio(square, 4f / 5f)
+        assertMediaRatio(portrait, 1080f / 1920f)
+        assertMediaRatio(landscape, 1920f / 1080f)
+        assertMediaRatio(square, 1f)
     }
 
     @Test

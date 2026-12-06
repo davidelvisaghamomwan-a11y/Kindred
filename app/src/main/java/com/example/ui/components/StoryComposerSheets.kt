@@ -552,7 +552,6 @@ internal fun StoryAudiencePickerSheet(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 val handle = profile.username.trim().takeIf { it.isNotBlank() }?.let { "@$it" }
-                                    ?: profile.cityLabel.takeIf { it.isNotBlank() }
                                 if (!handle.isNullOrBlank()) {
                                     Text(
                                         text = handle,

@@ -36,11 +36,6 @@ export interface R2BucketLike {
   ): Promise<R2ObjectBodyLike | null>;
   head(key: string): Promise<R2ObjectBodyLike | null>;
   delete(keys: string | string[]): Promise<void>;
-  list?(options?: { limit?: number; cursor?: string }): Promise<{
-    objects: Array<{ key: string; size: number }>;
-    truncated: boolean;
-    cursor?: string;
-  }>;
 }
 
 export interface KVNamespaceLike {
@@ -49,8 +44,45 @@ export interface KVNamespaceLike {
   delete(key: string): Promise<void>;
 }
 
+export interface D1MetaLike {
+  duration?: number;
+  changes?: number;
+  last_row_id?: number;
+  changed_db?: boolean;
+  size_after?: number;
+  rows_read?: number;
+  rows_written?: number;
+}
+
+export interface D1ResultLike<T = Record<string, unknown>> {
+  results: T[];
+  success: boolean;
+  meta?: D1MetaLike;
+  error?: string;
+}
+
+export interface D1ExecResultLike {
+  count: number;
+  duration: number;
+}
+
+export interface D1PreparedStatementLike {
+  bind(...values: unknown[]): D1PreparedStatementLike;
+  first<T = Record<string, unknown>>(colName?: string): Promise<T | null>;
+  all<T = Record<string, unknown>>(): Promise<D1ResultLike<T>>;
+  raw<T = unknown[]>(): Promise<T[]>;
+  run<T = Record<string, unknown>>(): Promise<D1ResultLike<T>>;
+}
+
+export interface D1DatabaseLike {
+  prepare(query: string): D1PreparedStatementLike;
+  batch<T = Record<string, unknown>>(statements: D1PreparedStatementLike[]): Promise<D1ResultLike<T>[]>;
+  exec(query: string): Promise<D1ExecResultLike>;
+  dump?(): Promise<ArrayBuffer>;
+}
+
 export interface Env {
-  DB?: D1Database;
+  DB?: D1DatabaseLike;
   KINDRED_PUBLIC: R2BucketLike;
   KINDRED_PRIVATE?: R2BucketLike;
   FEED_KV?: KVNamespaceLike;
@@ -66,9 +98,6 @@ export interface Env {
   GOOGLE_SERVICE_ACCOUNT_JSON?: string;
   GOOGLE_SERVICE_ACCOUNT_EMAIL?: string;
   GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY?: string;
-  GOOGLE_PLAY_PACKAGE_NAME?: string;
-  GOOGLE_PLAY_ALLOWED_BASE_PLANS_JSON?: string;
-  GOOGLE_PLAY_ALLOW_TEST_PURCHASES?: string;
 }
 
 export interface ScheduledControllerLike {

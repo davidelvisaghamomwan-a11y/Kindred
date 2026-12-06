@@ -1,14 +1,9 @@
-import { handleD1ProfileRequest } from "./d1Social.ts";
-import { handleD1PostRequest } from "./d1Posts.ts";
-import { handleD1StoryRequest, purgeExpiredD1Stories } from "./d1Stories.ts";
-import { handleD1HighlightRequest } from "./d1Highlights.ts";
-import { handleFirestoreMigrationRequest, runScheduledFirestoreMigrationBatch } from "./firestoreMigration.ts";
 import {
   deletePublicMediaFromCloudinary,
   getCloudinaryConfig,
   uploadPublicMediaToCloudinary,
 } from "./cloudinary.ts";
-import { getAllowedAdminEmails, hasAdminOrModeratorRecord, HttpFirebaseAdminBackend, verifyAdminRequest } from "./firebaseAdmin.ts";
+import { HttpFirebaseAdminBackend, verifyAdminRequest } from "./firebaseAdmin.ts";
 import type { FirebaseAdminBackend } from "./firebaseAdmin.ts";
 import { extractBearerToken, verifyFirebaseIdToken } from "./firebaseAuth.ts";
 import { createSignedPrivateMediaUrl, verifySignedPrivateMediaParams } from "./signing.ts";
@@ -24,6 +19,12 @@ import {
   setTestCommunityStatus,
 } from "./testCommunityService.ts";
 import { handleFeedRequest, refreshFeedSnapshots } from "./feedWorker.ts";
+import { handleHighlightRoutes } from "./d1Highlights.ts";
+import { handleMessagingAndCallRoutes } from "./d1Messaging.ts";
+import { handlePostsAndReelsRoutes } from "./d1Posts.ts";
+import { handleProfileAndSocialGraphRoutes } from "./d1Profiles.ts";
+import { handleSocialTrustAndCoinsRoutes } from "./d1Social.ts";
+import { handleStoryRoutes } from "./d1Stories.ts";
 import { HttpError } from "./types.ts";
 import type {
   Env,
@@ -624,71 +625,12 @@ export async function handleRequest(
       return jsonResponse({
         ok: true,
         service: "kindred-media-api",
+        d1Bound: Boolean(env.DB),
         publicBucketBound: Boolean(env.KINDRED_PUBLIC),
         privateBucketBound: Boolean(env.KINDRED_PRIVATE),
         cloudinaryConfigured: Boolean(getCloudinaryConfig(env)),
         signingConfigured: Boolean(env.MEDIA_SIGNING_SECRET?.trim()),
-        d1DatabaseBound: Boolean(env.DB),
         testCommunityConfigured: isServiceAccountConfigured(env),
-      });
-    }
-
-    if (path.startsWith("/v1/highlights")) {
-      const backend = resolveAdminBackend(env, deps);
-      return await handleD1HighlightRequest(request, env, {
-        nowMs: deps.nowMs?.() ?? Date.now(),
-        nowSec: deps.nowSec,
-        fetcher: deps.fetcher,
-        overrideKeyByKid: deps.overrideKeyByKid,
-        // Existing Firestore policy grants this override to admins, not moderators.
-        isAdmin: async (uid, email, emailVerified) => {
-          if (emailVerified && email && getAllowedAdminEmails(env).has(email.toLowerCase())) return true;
-          return hasAdminOrModeratorRecord(backend, uid);
-        },
-      });
-    }
-
-    if (path.startsWith("/v1/stories")) {
-      const backend = resolveAdminBackend(env, deps);
-      return await handleD1StoryRequest(request, env, {
-        nowMs: deps.nowMs?.() ?? Date.now(),
-        nowSec: deps.nowSec,
-        fetcher: deps.fetcher,
-        overrideKeyByKid: deps.overrideKeyByKid,
-        isStaff: async (uid, email, emailVerified) => {
-          if (emailVerified && email && getAllowedAdminEmails(env).has(email.toLowerCase())) return true;
-          return hasAdminOrModeratorRecord(backend, uid);
-        },
-      });
-    }
-
-    if (path.startsWith("/v1/posts") || path.startsWith("/v1/reels")) {
-      const backend = resolveAdminBackend(env, deps);
-      return await handleD1PostRequest(request, env, {
-        nowMs: deps.nowMs?.() ?? Date.now(),
-        nowSec: deps.nowSec,
-        fetcher: deps.fetcher,
-        overrideKeyByKid: deps.overrideKeyByKid,
-        isStaff: async (uid, email, emailVerified) => {
-          if (emailVerified && email && getAllowedAdminEmails(env).has(email.toLowerCase())) return true;
-          return hasAdminOrModeratorRecord(backend, uid);
-        },
-      });
-    }
-
-    if (path.startsWith("/v1/profile")) {
-      const backend = resolveAdminBackend(env, deps);
-      return await handleD1ProfileRequest(request, env, {
-        nowMs: deps.nowMs?.() ?? Date.now(),
-        nowSec: deps.nowSec,
-        fetcher: deps.fetcher,
-        overrideKeyByKid: deps.overrideKeyByKid,
-        // Keep existing Firestore staff records authoritative until the staff
-        // directory is explicitly migrated into D1.
-        isStaff: async (uid, email, emailVerified) => {
-          if (emailVerified && email && getAllowedAdminEmails(env).has(email.toLowerCase())) return true;
-          return hasAdminOrModeratorRecord(backend, uid);
-        },
       });
     }
 
@@ -718,107 +660,28 @@ export async function handleRequest(
       return await handleFeedRequest(request, env);
     }
 
+    if (path.startsWith("/api/v1/")) {
+      const user = await authenticateRequest(request, env, deps);
+      const nowMs = deps.nowMs?.() ?? Date.now();
+      const handlers = [
+        handleProfileAndSocialGraphRoutes,
+        handlePostsAndReelsRoutes,
+        handleStoryRoutes,
+        handleHighlightRoutes,
+        handleMessagingAndCallRoutes,
+        handleSocialTrustAndCoinsRoutes,
+      ];
+      for (const handler of handlers) {
+        const response = await handler(request, env, user, path, method, nowMs);
+        if (response) return response;
+      }
+    }
+
     if (path.startsWith("/admin/feed/refresh")) {
       const backend = resolveAdminBackend(env, deps);
       await verifyAdminRequest(request, env, backend, deps);
       await refreshFeedSnapshots(env, backend);
       return jsonResponse({ ok: true, message: "Feed snapshots refreshed in KV" });
-    }
-
-    if (method === "GET" && path === "/admin/infrastructure/metrics") {
-      const backend = new HttpFirebaseAdminBackend(env, {
-        fetcher: deps.fetcher,
-        nowSec: deps.nowSec,
-      });
-      await verifyAdminRequest(request, env, backend, deps);
-
-      const collectedAt = new Date(deps.nowMs?.() ?? Date.now()).toISOString();
-      let d1: Record<string, unknown> = { connected: Boolean(env.DB) };
-      if (env.DB) {
-        const tableResult = await env.DB.prepare(
-          "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
-        ).all<{ name: string }>();
-        const tableNames = (tableResult.results ?? []).map((row) => row.name);
-        let totalRows = 0;
-        const tables: Array<{ name: string; rows: number }> = [];
-        for (const name of tableNames) {
-          const safeName = name.replace(/"/g, '""');
-          const count = await env.DB.prepare(`SELECT COUNT(*) AS count FROM "${safeName}"`).first<{ count: number }>();
-          const rows = Number(count?.count ?? 0);
-          totalRows += rows;
-          tables.push({ name, rows });
-        }
-        const migrationState = await env.DB.prepare(
-          "SELECT status, last_error, updated_at FROM firestore_migration_state ORDER BY updated_at DESC LIMIT 1"
-        ).first<{ status?: string; last_error?: string | null; updated_at?: number | string }>().catch(() => null);
-        const archived = await env.DB.prepare(
-          "SELECT COUNT(*) AS count FROM firestore_document_archive"
-        ).first<{ count: number }>().catch(() => null);
-        d1 = {
-          connected: true,
-          tableCount: tableNames.length,
-          totalRows,
-          tables,
-          firestoreArchive: {
-            documents: Number(archived?.count ?? 0),
-            state: migrationState?.status ?? "NOT_STARTED",
-            lastError: migrationState?.last_error ?? null,
-            updatedAt: migrationState?.updated_at ?? null
-          }
-        };
-      }
-
-      const summarizeBucket = async (bucket: Env["KINDRED_PUBLIC"] | undefined) => {
-        if (!bucket) return { connected: false, objectCount: null, bytes: null, capped: false };
-        if (!bucket.list) return { connected: true, objectCount: null, bytes: null, capped: false };
-        let cursor: string | undefined;
-        let objectCount = 0;
-        let bytes = 0;
-        let capped = false;
-        do {
-          const page = await bucket.list({ limit: 1000, cursor });
-          objectCount += page.objects.length;
-          bytes += page.objects.reduce((sum, object) => sum + Number(object.size || 0), 0);
-          if (!page.truncated) break;
-          cursor = page.cursor;
-          if (!cursor || objectCount >= 10000) {
-            capped = Boolean(page.truncated);
-            break;
-          }
-        } while (true);
-        return { connected: true, objectCount, bytes, capped };
-      };
-
-      const [publicBucket, privateBucket] = await Promise.all([
-        summarizeBucket(env.KINDRED_PUBLIC),
-        summarizeBucket(env.KINDRED_PRIVATE)
-      ]);
-      return jsonResponse({
-        ok: true,
-        collectedAt,
-        firebase: {
-          projectConfigured: Boolean(env.FIREBASE_PROJECT_ID),
-          authentication: "Firebase Authentication remains the identity provider",
-          userCountsAvailable: false
-        },
-        d1,
-        r2: { public: publicBucket, private: privateBucket },
-        worker: {
-          service: "kindred-media-api",
-          d1Bound: Boolean(env.DB),
-          publicBucketBound: Boolean(env.KINDRED_PUBLIC),
-          privateBucketBound: Boolean(env.KINDRED_PRIVATE)
-        }
-      });
-    }
-
-    if (path.startsWith("/admin/firestore-migration/")) {
-      const backend = new HttpFirebaseAdminBackend(env, {
-        fetcher: deps.fetcher,
-        nowSec: deps.nowSec,
-      });
-      await verifyAdminRequest(request, env, backend, deps);
-      return await handleFirestoreMigrationRequest(request, env, backend);
     }
 
     if (path.startsWith("/admin/test-community/")) {
@@ -939,23 +802,11 @@ export async function handleRequest(
 }
 
 export async function handleScheduled(
-  controller: ScheduledControllerLike,
+  _controller: ScheduledControllerLike,
   env: Env,
   _ctx?: ExecutionContextLike,
   deps: WorkerRuntimeDeps = {}
 ): Promise<void> {
-  if (env.DB && isServiceAccountConfigured(env)) {
-    const migrationBackend = new HttpFirebaseAdminBackend(env, {
-      fetcher: deps.fetcher,
-      nowSec: deps.nowSec,
-    });
-    await runScheduledFirestoreMigrationBatch(env, migrationBackend);
-  }
-  // The dedicated every-minute trigger advances only the archive. Keep the
-  // existing community activity cadence on the original 15-minute trigger.
-  if (controller.cron !== "*/15 * * * *") return;
-  const nowMs = deps.nowMs?.() ?? Date.now();
-  if (env.DB) await purgeExpiredD1Stories(env, nowMs).catch(() => 0);
   if (!deps.adminBackend && !isServiceAccountConfigured(env)) {
     return;
   }
@@ -969,7 +820,7 @@ export async function handleScheduled(
     forceManual: false,
     maxActions: 6,
     fetcher: deps.fetcher,
-    nowMs,
+    nowMs: deps.nowMs?.() ?? Date.now(),
   });
   await refreshFeedSnapshots(env, backend).catch(() => undefined);
 }

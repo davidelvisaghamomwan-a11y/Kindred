@@ -1,36 +1,21 @@
 package com.example.service
 
 import android.content.Context
-import com.example.R
+import com.example.data.KindredD1ApiClient
 import com.example.data.OperationType
-import com.example.data.handleFirestoreError
-import com.example.data.toObjectsSafe
+import com.example.data.handleD1Error
 import com.example.model.DiscoveryCandidate
 import com.example.model.PublicProfile
 import com.example.util.GeoHashUtils
-import com.example.util.LocationAndGeoHelper
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.DocumentSnapshot
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.FirebaseFirestoreException
-import com.google.firebase.firestore.Transaction
-import com.google.firebase.firestore.WriteBatch
-import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.tasks.await
-import kotlin.math.roundToInt
+import kotlinx.coroutines.isActive
 
 data class GeoHashSpatialSnapshot(
     val centerGeoHash: String,
@@ -46,32 +31,23 @@ data class GeoProximitySearchResult(
 )
 
 /**
- * Firestore-backed spatial proximity matching service using GeoHash cell partitioning
- * (/geoCells/{cellId}/profiles/{userId}) and Haversine refinement.
+ * Cloudflare D1-backed spatial proximity matching service using GeoHash cell prefixes
+ * (`/api/v1/discovery?geohashCell=...`) and client-side Haversine refinement.
  */
 class GeoHashMatchingService(
-    private val db: FirebaseFirestore,
+    private val d1Api: KindredD1ApiClient = KindredD1ApiClient(),
     private val auth: FirebaseAuth = Firebase.auth
 ) {
-    constructor(context: Context) : this(
-        runCatching {
-            val dbId = context.applicationContext.getString(R.string.firestore_database_id).trim()
-            if (dbId.isNotBlank() && dbId != "(default)") {
-                FirebaseFirestore.getInstance(dbId)
-            } else {
-                FirebaseFirestore.getInstance()
-            }
-        }.getOrElse { FirebaseFirestore.getInstance() }
-    )
+    constructor(@Suppress("UNUSED_PARAMETER") context: Context) : this()
 
     private fun requireUserId(): String {
         return auth.currentUser?.uid
-            ?: throw IllegalStateException("User must be signed in with Google before querying GeoHash cells.")
+            ?: throw IllegalStateException("User must be signed in before querying discovery profiles.")
     }
 
     /**
-     * Opens real-time Firestore snapshot listeners across the 9 GeoHash cells (center + 8 neighbors)
-     * covering [latitude], [longitude] at the precision selected for [maxDistanceKm].
+     * Emits spatial proximity snapshots from Cloudflare D1 for [latitude], [longitude]
+     * at the precision bucket selected for [maxDistanceKm].
      */
     fun observeSpatialNeighborhood(
         userId: String,
@@ -84,65 +60,66 @@ class GeoHashMatchingService(
         val centerCell = centerGeoHash.take(precision)
         val cells = GeoHashUtils.neighborhood(centerCell)
 
-        if (cells.isEmpty()) {
-            return flowOf(
-                GeoHashSpatialSnapshot(
-                    centerGeoHash = centerGeoHash,
-                    queryPrecision = precision,
-                    queriedCells = emptyList(),
-                    profiles = emptyList()
-                )
-            )
-        }
-
-        val cellFlows = cells.map { cellId ->
-            val path = "geoCells/$cellId/profiles"
-            flow {
-                emitAll(
-                    db.collection("geoCells")
-                        .document(cellId)
-                        .collection("profiles")
-                        .whereEqualTo("discoverable", true)
-                        .snapshots()
-                        .map { snap ->
-                            com.example.data.FirestoreReadMonitor.recordSnapshot("geoCells", snap)
-                            snap.toObjectsSafe<PublicProfile>()
-                        }
-                        .catch { error ->
-                            val firestoreError = generateSequence(error) { it.cause }
-                                .filterIsInstance<FirebaseFirestoreException>()
-                                .firstOrNull()
-                            if (firestoreError == null && error is CancellationException) throw error
-                            val exceptionToLog = firestoreError ?: (error as? Exception)
-                            if (exceptionToLog != null && auth.currentUser?.uid == userId) {
-                                handleFirestoreError(exceptionToLog, OperationType.LIST, path)
-                            }
-                            throw error
-                        }
+        if (userId.isBlank() || cells.isEmpty()) {
+            return flow {
+                emit(
+                    GeoHashSpatialSnapshot(
+                        centerGeoHash = centerGeoHash,
+                        queryPrecision = precision,
+                        queriedCells = emptyList(),
+                        profiles = emptyList()
+                    )
                 )
             }
         }
 
-        return combine(cellFlows) { cellLists ->
-            val deduplicated = LinkedHashMap<String, PublicProfile>()
-            for (list in cellLists) {
-                for (profile in list) {
+        return flow {
+            while (currentCoroutineContext().isActive) {
+                if (auth.currentUser == null) {
+                    emit(
+                        GeoHashSpatialSnapshot(
+                            centerGeoHash = centerGeoHash,
+                            queryPrecision = precision,
+                            queriedCells = cells,
+                            profiles = emptyList()
+                        )
+                    )
+                    return@flow
+                }
+                val res = d1Api.getDiscovery(limit = 60, geohashCell = centerCell.take(4))
+                val profiles = res.fold(
+                    onSuccess = { (list, _) ->
+                        if (list.isNotEmpty()) list
+                        else d1Api.getDiscovery(limit = 60, geohashCell = null)
+                            .getOrNull()?.first.orEmpty()
+                    },
+                    onFailure = { err ->
+                        if (err is CancellationException) throw err
+                        handleD1Error(err, OperationType.LIST, "/api/v1/discovery")
+                        throw err
+                    }
+                )
+                val deduplicated = LinkedHashMap<String, PublicProfile>()
+                profiles.forEach { profile ->
                     if (profile.userId.isNotBlank()) {
                         deduplicated[profile.userId] = profile
                     }
                 }
+                emit(
+                    GeoHashSpatialSnapshot(
+                        centerGeoHash = centerGeoHash,
+                        queryPrecision = precision,
+                        queriedCells = cells,
+                        profiles = deduplicated.values.toList()
+                    )
+                )
+                delay(SPATIAL_POLL_INTERVAL_MS)
             }
-            GeoHashSpatialSnapshot(
-                centerGeoHash = centerGeoHash,
-                queryPrecision = precision,
-                queriedCells = cells,
-                profiles = deduplicated.values.toList()
-            )
         }
     }
 
     /**
-     * One-shot GeoHash proximity search against Firestore /geoCells/{cellId}/profiles.
+     * One-shot GeoHash proximity search against Cloudflare D1 `/api/v1/discovery`.
      */
     suspend fun findNearbyMatches(
         latitude: Double,
@@ -157,34 +134,23 @@ class GeoHashMatchingService(
     ): Result<GeoProximitySearchResult> {
         val centerGeoHash = GeoHashUtils.encode(latitude, longitude, precision = 7)
         val precision = GeoHashUtils.precisionForRadiusKm(maxDistanceKm)
-        val cells = GeoHashUtils.neighborhood(centerGeoHash.take(precision))
-        var activePath = "geoCells"
+        val centerCell = centerGeoHash.take(precision)
+        val cells = GeoHashUtils.neighborhood(centerCell)
 
         return try {
             val uid = requireUserId()
-            val snapshots = coroutineScope {
-                cells.map { cellId ->
-                    async {
-                        val path = "geoCells/$cellId/profiles"
-                        activePath = path
-                        db.collection("geoCells")
-                            .document(cellId)
-                            .collection("profiles")
-                            .whereEqualTo("discoverable", true)
-                            .get()
-                            .await()
-                            .toObjectsSafe<PublicProfile>()
-                    }
-                }.awaitAll()
+            val cellRes = d1Api.getDiscovery(limit = 80, geohashCell = centerCell.take(4)).getOrThrow()
+            val rawProfiles = if (cellRes.first.isNotEmpty()) {
+                cellRes.first
+            } else {
+                d1Api.getDiscovery(limit = 80, geohashCell = null).getOrThrow().first
             }
-
             val deduplicated = LinkedHashMap<String, PublicProfile>()
-            snapshots.flatten().forEach { profile ->
+            rawProfiles.forEach { profile ->
                 if (profile.userId.isNotBlank()) {
                     deduplicated[profile.userId] = profile
                 }
             }
-
             val candidates = rankAndFilterCandidates(
                 rawProfiles = deduplicated.values.toList(),
                 currentUserId = uid,
@@ -199,7 +165,6 @@ class GeoHashMatchingService(
                 excludedUserIds = excludedUserIds,
                 blockedUserIds = blockedUserIds
             )
-
             Result.success(
                 GeoProximitySearchResult(
                     centerGeoHash = centerGeoHash,
@@ -210,82 +175,8 @@ class GeoHashMatchingService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.LIST, activePath)
+            handleD1Error(e, OperationType.LIST, "/api/v1/discovery")
             Result.failure(e)
-        }
-    }
-
-    /**
-     * Appends atomic GeoCell index writes/deletes onto [batch] for both precision-3 and precision-4
-     * GeoHash buckets so wide and local proximity queries remain up to date.
-     */
-    fun stageGeoCellIndexMutations(
-        batch: WriteBatch,
-        userId: String,
-        geohash: String,
-        discoverable: Boolean,
-        previousGeoHash3: String?,
-        previousGeoHash4: String?,
-        baseProfileFields: Map<String, Any>,
-        createMissingCells: Boolean = true
-    ) {
-        val cell3 = geohash.take(3)
-        val cell4 = geohash.take(4)
-
-        if (!previousGeoHash3.isNullOrBlank() && (previousGeoHash3 != cell3 || !discoverable)) {
-            batch.delete(db.collection("geoCells").document(previousGeoHash3).collection("profiles").document(userId))
-        }
-        if (!previousGeoHash4.isNullOrBlank() && (previousGeoHash4 != cell4 || !discoverable)) {
-            batch.delete(db.collection("geoCells").document(previousGeoHash4).collection("profiles").document(userId))
-        }
-
-        if (discoverable && cell3.length == 3 && cell4.length == 4) {
-            if (createMissingCells) {
-                val payload3 = baseProfileFields.toMutableMap().apply {
-                    put("geohash", geohash)
-                    put("cellPrecision", 3L)
-                }
-                val payload4 = baseProfileFields.toMutableMap().apply {
-                    put("geohash", geohash)
-                    put("cellPrecision", 4L)
-                }
-                batch.set(db.collection("geoCells").document(cell3).collection("profiles").document(userId), payload3)
-                batch.set(db.collection("geoCells").document(cell4).collection("profiles").document(userId), payload4)
-            }
-        }
-    }
-
-    fun stageGeoCellIndexMutations(
-        transaction: Transaction,
-        userId: String,
-        geohash: String,
-        discoverable: Boolean,
-        previousGeoHash3: String?,
-        previousGeoHash4: String?,
-        baseProfileFields: Map<String, Any>,
-        createMissingCells: Boolean = true
-    ) {
-        val cell3 = geohash.take(3)
-        val cell4 = geohash.take(4)
-
-        if (!previousGeoHash3.isNullOrBlank() && (previousGeoHash3 != cell3 || !discoverable)) {
-            transaction.delete(db.collection("geoCells").document(previousGeoHash3).collection("profiles").document(userId))
-        }
-        if (!previousGeoHash4.isNullOrBlank() && (previousGeoHash4 != cell4 || !discoverable)) {
-            transaction.delete(db.collection("geoCells").document(previousGeoHash4).collection("profiles").document(userId))
-        }
-
-        if (discoverable && cell3.length == 3 && cell4.length == 4 && createMissingCells) {
-            val payload3 = baseProfileFields.toMutableMap().apply {
-                put("geohash", geohash)
-                put("cellPrecision", 3L)
-            }
-            val payload4 = baseProfileFields.toMutableMap().apply {
-                put("geohash", geohash)
-                put("cellPrecision", 4L)
-            }
-            transaction.set(db.collection("geoCells").document(cell3).collection("profiles").document(userId), payload3)
-            transaction.set(db.collection("geoCells").document(cell4).collection("profiles").document(userId), payload4)
         }
     }
 
@@ -318,6 +209,8 @@ class GeoHashMatchingService(
     )
 
     companion object {
+        private const val SPATIAL_POLL_INTERVAL_MS = 25_000L
+
         fun rankAndFilterCandidates(
             rawProfiles: List<PublicProfile>,
             currentUserId: String,

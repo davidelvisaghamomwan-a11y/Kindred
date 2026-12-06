@@ -9,10 +9,15 @@ FIRESTORE_DATABASE_ID = "ai-studio-android-kindred-f944b011-98ad-46e8-85f2-0ec16
 # Configured in Cloudflare Dashboard Variables (avoid blanking it out during `wrangler deploy`):
 # CLOUDINARY_CLOUD_NAME = ""
 PRIVATE_URL_TTL_SECONDS = "86400"
-GOOGLE_PLAY_PACKAGE_NAME = "com.aistudio.kindred.vkqmrx"
 
 [triggers]
-crons = ["*/15 * * * *", "*/1 * * * *"]
+crons = ["*/15 * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "kindred-social-db"
+database_id = "6ec765cf-65e9-404c-8141-9842b50e3308"
+migrations_dir = "migrations"
 
 [[r2_buckets]]
 binding = "KINDRED_PUBLIC"
@@ -24,15 +29,11 @@ bucket_name = "kindred-private"
 
 [[kv_namespaces]]
 binding = "FEED_KV"
-id = "aae855149fcd47c19ebb3260d5e7efa6"
+# Replace with your actual Cloudflare KV namespace ID created via: wrangler kv:namespace create FEED_KV
+id = "placeholder_feed_kv_namespace_id"
 
 # Required secrets (configure via `wrangler secret put <NAME>` or Cloudflare Dashboard):
 # - CLOUDINARY_API_KEY
 # - CLOUDINARY_API_SECRET
 # - MEDIA_SIGNING_SECRET
 # - GOOGLE_SERVICE_ACCOUNT_JSON (or GOOGLE_SERVICE_ACCOUNT_EMAIL + GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY)
-
-[[d1_databases]]
-binding = "DB"
-database_name = "kindred-social-db"
-database_id = "6ec765cf-65e9-404c-8141-9842b50e3308"

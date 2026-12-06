@@ -48,9 +48,7 @@ class HomeFeedReelsUiTest {
         val currentUser = PublicProfile(userId = "me_1", displayName = "Me")
         val otherUser = PublicProfile(
             userId = "user_2",
-            displayName = "Elena Vance",
-            cityLabel = "London",
-            country = "United Kingdom"
+            displayName = "Elena Vance"
         )
 
         val picturePost = FeedPost(
@@ -360,7 +358,7 @@ class HomeFeedReelsUiTest {
 
         // Expandable caption toggle
         composeTestRule.onNodeWithTag("feed_caption_toggle_${post.id}").assertIsDisplayed()
-        composeTestRule.onNodeWithText("more", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("more").assertIsDisplayed()
         composeTestRule.onNodeWithTag("feed_caption_toggle_${post.id}").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("less").assertIsDisplayed()

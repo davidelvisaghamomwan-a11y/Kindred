@@ -326,14 +326,16 @@ function createEnvAndFetcher(publicJwk: JsonWebKey, failCloudinaryUpload = false
   return { env, publicBucket, fetcher, deletedCloudinaryKeys };
 }
 
-test("FICTIONAL_TEST_PROFILES contains 50 adult unique global accounts across countries", () => {
+test("FICTIONAL_TEST_PROFILES contains 50 adult unique global accounts without location tags", () => {
   assert.equal(FICTIONAL_TEST_PROFILES.length, 50);
-  const countries = new Set(FICTIONAL_TEST_PROFILES.map((p) => p.country));
+  const coordClusters = new Set(
+    FICTIONAL_TEST_PROFILES.map((p) => `${p.coarseLatitude.toFixed(1)},${p.coarseLongitude.toFixed(1)}`)
+  );
   const usernames = new Set(FICTIONAL_TEST_PROFILES.map((p) => p.username));
   const uids = new Set(FICTIONAL_TEST_PROFILES.map((p) => p.uid));
   const emails = new Set(FICTIONAL_TEST_PROFILES.map((p) => p.email));
 
-  assert.ok(countries.size >= 25, `Expected at least 25 countries, got ${countries.size}`);
+  assert.ok(coordClusters.size >= 25, `Expected at least 25 geographic clusters, got ${coordClusters.size}`);
   assert.equal(usernames.size, 50);
   assert.equal(uids.size, 50);
   assert.equal(emails.size, 50);
@@ -341,6 +343,8 @@ test("FICTIONAL_TEST_PROFILES contains 50 adult unique global accounts across co
     assert.ok(profile.age >= 18, `Account ${profile.uid} must be 18+`);
     assert.ok(profile.email.endsWith("@test-community.kindred.invalid"));
     assert.ok(profile.interests.length >= 2);
+    assert.equal("cityLabel" in profile, false);
+    assert.equal("country" in profile, false);
   }
 });
 
@@ -419,7 +423,7 @@ test("Generate creates 50 idempotent non-verified accounts with R2+Cloudinary av
   assert.ok((genJson1.seededActivity?.actionsSucceeded ?? 0) > 0);
   assert.ok(publicBucket.store.size >= 50);
 
-  // Verify every created profile has isTestAccount=true, isVerified=false, verifiedTier='', and no password persisted in Firestore
+  // Verify every created profile has isTestAccount=true, isVerified=false, verifiedTier='', no password, and no location tags in Firestore
   for (const profileSeed of FICTIONAL_TEST_PROFILES) {
     const pubDoc = await backend.getDocument(`publicProfiles/${profileSeed.uid}`);
     const privDoc = await backend.getDocument(`users/${profileSeed.uid}`);
@@ -431,6 +435,9 @@ test("Generate creates 50 idempotent non-verified accounts with R2+Cloudinary av
     assert.equal(pubDoc.data.testCommunityId, DEFAULT_TEST_COMMUNITY_ID);
     assert.equal("password" in pubDoc.data, false);
     assert.equal("password" in privDoc.data, false);
+    assert.equal("cityLabel" in pubDoc.data, false);
+    assert.equal("country" in pubDoc.data, false);
+    assert.equal(pubDoc.data.pageInfo, "");
   }
 
   // Idempotent second run must create 0 duplicates
@@ -502,12 +509,12 @@ test("Automation respects PAUSE/STOP/RESUME, prevents concurrent lock contention
     { adminBackend: backend, fetcher, nowSec: () => 1_760_000_000 }
   );
 
-  await handleScheduled({ cron: "*/15 * * * *", scheduledTime: 1_760_000_100_000 }, env, undefined, {
+  await handleScheduled({ scheduledTime: 1_760_000_100_000 }, env, undefined, {
     adminBackend: backend,
     fetcher,
     nowMs: () => 1_760_000_100_000,
   });
-  await handleScheduled({ cron: "*/15 * * * *", scheduledTime: 1_760_000_200_000 }, env, undefined, {
+  await handleScheduled({ scheduledTime: 1_760_000_200_000 }, env, undefined, {
     adminBackend: backend,
     fetcher,
     nowMs: () => 1_760_000_200_000,
@@ -532,10 +539,7 @@ test("Automation respects PAUSE/STOP/RESUME, prevents concurrent lock contention
   // Confirm summary metrics increased across social activity types
   const summaryDoc = await backend.getDocument(`testCommunities/${DEFAULT_TEST_COMMUNITY_ID}`);
   assert.ok(summaryDoc);
-  // Two FOLLOW actions can select the same actor/target pair and cancel each other out.
-  // The counter must remain a valid non-negative number; posts are the deterministic activity assertion.
-  assert.ok(Number.isInteger(summaryDoc.data.totalFollowsCount));
-  assert.ok((summaryDoc.data.totalFollowsCount as number) >= 0);
+  assert.ok((summaryDoc.data.totalFollowsCount as number) >= 1);
   assert.ok((summaryDoc.data.totalPostsCount as number) >= 1);
 });
 

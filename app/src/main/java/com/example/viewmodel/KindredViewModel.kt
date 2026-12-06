@@ -6,10 +6,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.auth.PendingRegistrationData
 import com.example.data.CloudMediaStorageService
-import com.example.data.CloudflareWorkerFeedDataSource
-import com.example.data.FeedAndDiscoveryConfig
+import com.example.data.CloudflareD1FeedAndDiscoverySource
+import com.example.data.D1ApiException
 import com.example.data.FeedAndDiscoveryDataSource
-import com.example.data.FirestoreFeedAndDiscoveryDataSource
 import com.example.data.KindredRepository
 import com.example.data.ProfileBootstrapGuard
 import com.example.data.SocialAndMediaRepository
@@ -67,7 +66,6 @@ import com.example.util.ResolvedDeviceLocation
 import com.example.util.TestCommunityAnalytics
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
-import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -181,12 +179,8 @@ class KindredViewModel(
     private val socialRepo: SocialAndMediaRepository = repository.socialRepository,
     private val profilePhotoCache: ProfilePhotoPersistence.Cache? = null,
     private val testCommunityRepo: TestCommunityRepository = TestCommunityRepository(),
-    private val feedAndDiscoverySource: FeedAndDiscoveryDataSource = CloudflareWorkerFeedDataSource(
-        fallbackSource = FirestoreFeedAndDiscoveryDataSource(
-            socialRepo = socialRepo,
-            kindRepo = repository
-        ),
-        socialRepo = socialRepo
+    private val feedAndDiscoverySource: FeedAndDiscoveryDataSource = CloudflareD1FeedAndDiscoverySource(
+        api = repository.d1Api
     )
 ) : ViewModel() {
 
@@ -197,14 +191,14 @@ class KindredViewModel(
         refreshFeed()
     }
 
-    private fun <T> Flow<T>.asFirestoreUiState(label: String): StateFlow<UiState<T>> =
+    private fun <T> Flow<T>.asD1UiState(label: String): StateFlow<UiState<T>> =
         this.map<T, UiState<T>> { UiState.Success(it) }
             .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
+                val d1Error = generateSequence(error) { it.cause }
+                    .filterIsInstance<D1ApiException>()
                     .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
+                if (d1Error == null && error is CancellationException) throw error
+                val rootError = d1Error ?: error
                 Log.w(TAG, "Error observing $label", rootError)
                 emit(UiState.Error(rootError.message ?: "Failed to load $label"))
             }
@@ -253,8 +247,6 @@ class KindredViewModel(
 
     private var lastPersistedGeoLat: Double? = null
     private var lastPersistedGeoLng: Double? = null
-    private var lastPersistedCity: String? = null
-    private var lastPersistedCountry: String? = null
     private var lastGeoPersistMs: Long = 0L
 
     private val effectiveLocationFlow: Flow<Triple<PrivateUser?, PublicProfile?, ResolvedDeviceLocation?>> = combine(
@@ -376,7 +368,7 @@ class KindredViewModel(
             ""
         }
 
-        val firestoreProfiles = if (spatialSnapshot != null && spatialSnapshot.profiles.isNotEmpty()) {
+        val d1Profiles = if (spatialSnapshot != null && spatialSnapshot.profiles.isNotEmpty()) {
             val cellMap = spatialSnapshot.profiles.associateBy { it.userId }.toMutableMap()
             allProfiles.forEach { legacy ->
                 if (legacy.userId !in cellMap && legacy.geohash.isBlank()) {
@@ -389,7 +381,7 @@ class KindredViewModel(
         }
 
         val candidates = geoService.rankAndFilterCandidates(
-            rawProfiles = firestoreProfiles,
+            rawProfiles = d1Profiles,
             currentUserId = currentUserId,
             myLat = myLat,
             myLng = myLng,
@@ -405,7 +397,7 @@ class KindredViewModel(
 
         val allSearchableMap = LinkedHashMap<String, PublicProfile>().apply {
             allProfiles.forEach { put(it.userId, it) }
-            firestoreProfiles.forEach { if (!containsKey(it.userId)) put(it.userId, it) }
+            d1Profiles.forEach { if (!containsKey(it.userId)) put(it.userId, it) }
         }
         val searchableCandidates = allSearchableMap.values
             .filter { profile ->
@@ -489,7 +481,7 @@ class KindredViewModel(
             privateUserLoaded = privateUserSnapshotLoaded.value
         )
     }
-}.asFirestoreUiState("kindred data")
+}.asD1UiState("kindred data")
 
     private val _selectedMatchId = MutableStateFlow<String?>(null)
     val selectedMatchId: StateFlow<String?> = _selectedMatchId.asStateFlow()
@@ -507,7 +499,7 @@ class KindredViewModel(
                 repository.observeMessages(matchId, currentUserId)
             }
         }
-        .asFirestoreUiState("chat messages")
+        .asD1UiState("chat messages")
 
     val activePartnerPresence: StateFlow<UserPresence?> = combine(
         _selectedMatchId,
@@ -523,11 +515,11 @@ class KindredViewModel(
             } else {
                 repository.observeUserPresence(partnerId, currentUserId)
                     .catch { error ->
-                        val firestoreError = generateSequence(error) { it.cause }
-                            .filterIsInstance<FirebaseFirestoreException>()
+                        val d1Error = generateSequence(error) { it.cause }
+                            .filterIsInstance<D1ApiException>()
                             .firstOrNull()
-                        if (firestoreError == null && error is CancellationException) throw error
-                        Log.w(TAG, "Error observing presence for $partnerId", firestoreError ?: error)
+                        if (d1Error == null && error is CancellationException) throw error
+                        Log.w(TAG, "Error observing presence for $partnerId", d1Error ?: error)
                         emit(null)
                     }
             }
@@ -553,11 +545,11 @@ class KindredViewModel(
             } else {
                 repository.observePartnerTyping(matchId, partnerId, currentUserId)
                     .catch { error ->
-                        val firestoreError = generateSequence(error) { it.cause }
-                            .filterIsInstance<FirebaseFirestoreException>()
+                        val d1Error = generateSequence(error) { it.cause }
+                            .filterIsInstance<D1ApiException>()
                             .firstOrNull()
-                        if (firestoreError == null && error is CancellationException) throw error
-                        Log.w(TAG, "Error observing typing for $partnerId", firestoreError ?: error)
+                        if (d1Error == null && error is CancellationException) throw error
+                        Log.w(TAG, "Error observing typing for $partnerId", d1Error ?: error)
                         emit(null)
                     }
             }
@@ -578,11 +570,11 @@ class KindredViewModel(
                         calls.firstOrNull { it.status == "ACTIVE" || it.status == "RINGING" }
                     }
                     .catch { error ->
-                        val firestoreError = generateSequence(error) { it.cause }
-                            .filterIsInstance<FirebaseFirestoreException>()
+                        val d1Error = generateSequence(error) { it.cause }
+                            .filterIsInstance<D1ApiException>()
                             .firstOrNull()
-                        if (firestoreError == null && error is CancellationException) throw error
-                        Log.w(TAG, "Error observing calls for match=$matchId", firestoreError ?: error)
+                        if (d1Error == null && error is CancellationException) throw error
+                        Log.w(TAG, "Error observing calls for match=$matchId", d1Error ?: error)
                         emit(null)
                     }
             }
@@ -892,8 +884,6 @@ class KindredViewModel(
         val snap = (dashUi as? UiState.Success)?.data ?: return@combine emptyList()
         val myProfile = snap.myProfile
         val myInterests = myProfile?.interests.orEmpty()
-        val myCity = myProfile?.cityLabel.orEmpty()
-        val myCountry = myProfile?.country.orEmpty()
         val blockedIds = blocking.allBlockedIds
         val friendIds = snap.matches.map { it.partnerId }.filter { it.isNotBlank() }.toSet()
 
@@ -912,17 +902,11 @@ class KindredViewModel(
             .map { candidate ->
                 val p = candidate.profile
                 val shared = p.interests.filter { i -> myInterests.any { m -> m.equals(i, ignoreCase = true) } }
-                val sameCity = myCity.isNotBlank() && p.cityLabel.equals(myCity, ignoreCase = true)
-                val sameCountry = myCountry.isNotBlank() && p.country.equals(myCountry, ignoreCase = true)
                 val score = (shared.size * 20) +
-                    (if (sameCity) 25 else 0) +
-                    (if (sameCountry) 10 else 0) +
                     (50 - candidate.distanceKm.toInt().coerceIn(0, 50))
                 SuggestedFriendItem(
                     profile = p,
                     sharedInterests = shared,
-                    sameCity = sameCity,
-                    sameCountry = sameCountry,
                     distanceKm = candidate.distanceKm,
                     score = score
                 )
@@ -1112,23 +1096,6 @@ class KindredViewModel(
         }
     }
 
-    /**
-     * Turns raw Firestore/network errors into a message fit for the feed UI.
-     * The raw text (for example "RESOURCE_EXHAUSTED ... quota") is logged, never shown.
-     */
-    private fun friendlyFeedError(error: Throwable): String {
-        val raw = error.message.orEmpty()
-        return when {
-            raw.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
-                raw.contains("quota", ignoreCase = true) ->
-                "Kindred is temporarily unavailable because the daily data limit was reached. Please try again later."
-            raw.contains("UNAVAILABLE", ignoreCase = true) ||
-                raw.contains("network", ignoreCase = true) ->
-                "No connection right now. Check your internet and try again."
-            else -> "Unable to refresh feed from server"
-        }
-    }
-
     fun refreshFeed() {
         if (currentUserId.isBlank()) return
         if (_isFeedRefreshing.value) return
@@ -1138,15 +1105,17 @@ class KindredViewModel(
             try {
                 kotlinx.coroutines.supervisorScope {
                     val uid = currentUserId
-                    val postsJob = async { feedAndDiscoverySource.fetchFeedPosts(uid) }
+                    val postsJob = async { feedAndDiscoverySource.fetchFeedPosts() }
                     val storiesJob = async { socialRepo.fetchLatestActiveStories(uid) }
-                    val videosJob = async { feedAndDiscoverySource.fetchVideoFeed(uid) }
+                    val videosJob = async { feedAndDiscoverySource.fetchVideoReels() }
                     val postsRes = postsJob.await()
+                    postsRes.onSuccess { socialRepo.submitExternalRefreshedFeedPosts(it) }
                     runCatching { storiesJob.await() }
                     runCatching { videosJob.await() }
+                        .getOrNull()
+                        ?.onSuccess { socialRepo.submitExternalRefreshedVideoFeed(it) }
                     postsRes.onFailure { err ->
-                        Log.w(TAG, "Feed refresh failed: ${err.message}")
-                        val message = friendlyFeedError(err)
+                        val message = err.localizedMessage ?: "Unable to refresh feed from server"
                         _feedErrorMessage.value = message
                         _actionStatusMessage.value = message
                     }
@@ -1155,7 +1124,7 @@ class KindredViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Feed refresh failed gracefully", e)
-                val message = friendlyFeedError(e)
+                val message = e.localizedMessage ?: "Unable to refresh feed from server"
                 _feedErrorMessage.value = message
                 _actionStatusMessage.value = message
             } finally {
@@ -1172,12 +1141,12 @@ class KindredViewModel(
             try {
                 withTimeoutOrNull(8_000L) {
                     val uid = currentUserId
-                    val postsJob = async { feedAndDiscoverySource.fetchFeedPosts(uid) }
+                    val postsJob = async { feedAndDiscoverySource.fetchFeedPosts() }
                     val storiesJob = async { socialRepo.fetchLatestActiveStories(uid) }
-                    val videosJob = async { feedAndDiscoverySource.fetchVideoFeed(uid) }
-                    postsJob.await()
+                    val videosJob = async { feedAndDiscoverySource.fetchVideoReels() }
+                    postsJob.await().onSuccess { socialRepo.submitExternalRefreshedFeedPosts(it) }
                     storiesJob.await()
-                    videosJob.await()
+                    videosJob.await().onSuccess { socialRepo.submitExternalRefreshedVideoFeed(it) }
                     _feedErrorMessage.value = null
                 }
             } catch (e: CancellationException) {
@@ -2018,12 +1987,6 @@ class KindredViewModel(
                 val loc = _latestLocation.value
                 val lat = loc?.exactLatitude ?: existingPrivateUser?.exactLatitude ?: existingProfile?.coarseLatitude ?: 37.7749
                 val lng = loc?.exactLongitude ?: existingPrivateUser?.exactLongitude ?: existingProfile?.coarseLongitude ?: -122.4194
-                val city = loc?.cityLabel?.takeIf { it.isNotBlank() }
-                    ?: existingProfile?.cityLabel?.takeIf { it.isNotBlank() }
-                    ?: "Nearby"
-                val country = loc?.countryName?.takeIf { it.isNotBlank() }
-                    ?: existingProfile?.country?.takeIf { it.isNotBlank() }
-                    ?: "United States"
                 val resolvedName = pending?.displayName?.trim()?.takeIf { it.length >= 2 }
                     ?: existingProfile?.displayName?.trim()?.takeIf { it.length >= 2 }
                     ?: defaultDisplayName?.trim()?.takeIf { it.length >= 2 }
@@ -2056,8 +2019,6 @@ class KindredViewModel(
                     age = resolvedAge,
                     gender = resolvedGender,
                     bio = existingProfile?.bio.orEmpty(),
-                    cityLabel = city,
-                    country = country,
                     latitude = lat,
                     longitude = lng,
                     interests = existingProfile?.interests.orEmpty(),
@@ -2100,26 +2061,17 @@ class KindredViewModel(
         } else {
             Double.MAX_VALUE
         }
-        val cityOrCountryChanged = (lastPersistedCity != resolved.cityLabel) ||
-            (resolved.countryName.isNotBlank() && lastPersistedCountry != resolved.countryName)
         val shouldPersist = anchorLat == null ||
-            cityOrCountryChanged ||
             (movedKm >= 0.5 && (now - lastGeoPersistMs) >= 30_000L)
 
         if (shouldPersist) {
             lastPersistedGeoLat = resolved.exactLatitude
             lastPersistedGeoLng = resolved.exactLongitude
-            lastPersistedCity = resolved.cityLabel
-            if (resolved.countryName.isNotBlank()) {
-                lastPersistedCountry = resolved.countryName
-            }
             lastGeoPersistMs = now
             viewModelScope.launch {
                 repository.updateLocationCoordinates(
                     latitude = resolved.exactLatitude,
                     longitude = resolved.exactLongitude,
-                    cityLabel = resolved.cityLabel,
-                    countryName = resolved.countryName,
                     email = userEmail
                 )
             }
@@ -2130,27 +2082,16 @@ class KindredViewModel(
         _latestLocation.value = resolved
         lastPersistedGeoLat = resolved.exactLatitude
         lastPersistedGeoLng = resolved.exactLongitude
-        lastPersistedCity = resolved.cityLabel
-        if (resolved.countryName.isNotBlank()) {
-            lastPersistedCountry = resolved.countryName
-        }
         lastGeoPersistMs = System.currentTimeMillis()
         viewModelScope.launch {
             val result = repository.updateLocationCoordinates(
                 latitude = resolved.exactLatitude,
                 longitude = resolved.exactLongitude,
-                cityLabel = resolved.cityLabel,
-                countryName = resolved.countryName,
                 email = userEmail
             )
             result.onSuccess {
                 val cell = GeoHashUtils.encode(resolved.coarseLatitude, resolved.coarseLongitude, 4)
-                val locLabel = if (resolved.countryName.isNotBlank()) {
-                    "${resolved.cityLabel}, ${resolved.countryName}"
-                } else {
-                    resolved.cityLabel
-                }
-                _actionStatusMessage.value = "Location verified: $locLabel (GeoHash $cell)"
+                _actionStatusMessage.value = "Discovery radius synced (GeoHash $cell)"
             }.onFailure { err ->
                 _actionStatusMessage.value = err.localizedMessage ?: "Failed to update location"
             }
@@ -2301,7 +2242,6 @@ class KindredViewModel(
             cacheKey = message.id.ifBlank { "msg_video" },
             inlineDataUrl = message.mediaDataUrl,
             chunkCount = message.mediaChunkCount,
-            chunksCollection = socialRepo.messageMediaChunksRef(message.matchId, message.id),
             storagePath = message.mediaStoragePath
         )
     }
@@ -2528,8 +2468,6 @@ class KindredViewModel(
         age: Int,
         gender: String,
         bio: String,
-        cityLabel: String,
-        country: String = "United States",
         latitude: Double,
         longitude: Double,
         interests: List<String>,
@@ -2559,8 +2497,6 @@ class KindredViewModel(
                         age = age,
                         gender = gender,
                         bio = bio,
-                        cityLabel = cityLabel,
-                        country = country,
                         latitude = latitude,
                         longitude = longitude,
                         interests = interests,
@@ -2619,8 +2555,6 @@ class KindredViewModel(
         bio: String,
         interests: List<String>,
         profilePhotos: List<String>,
-        cityLabel: String? = null,
-        country: String? = null,
         displayName: String? = null,
         gender: String? = null,
         dateOfBirth: String? = null,
@@ -2658,8 +2592,6 @@ class KindredViewModel(
                         bio = bio,
                         interests = interests,
                         profilePhotos = profilePhotos,
-                        cityLabel = cityLabel,
-                        country = country,
                         displayName = displayName,
                         gender = gender,
                         dateOfBirth = dateOfBirth,
@@ -3118,7 +3050,6 @@ class KindredViewModel(
             cacheKey = "pvid_${ownerUid}_${video.id}",
             inlineDataUrl = video.mediaDataUrl,
             chunkCount = video.chunkCount,
-            chunksCollection = socialRepo.profileVideoChunksRef(ownerUid, video.id),
             storagePath = video.mediaStoragePath
         )
     }
@@ -3350,7 +3281,6 @@ class KindredViewModel(
             cacheKey = "story_${story.id}",
             inlineDataUrl = story.mediaDataUrl,
             chunkCount = story.chunkCount,
-            chunksCollection = socialRepo.storyChunksRef(story.id),
             storagePath = story.mediaStoragePath
         )
     }
@@ -3576,7 +3506,6 @@ class KindredViewModel(
             cacheKey = "vpost_${post.id}",
             inlineDataUrl = post.mediaDataUrl,
             chunkCount = post.chunkCount,
-            chunksCollection = socialRepo.videoPostChunksRef(post.id),
             storagePath = post.mediaStoragePath
         )
     }
@@ -3709,20 +3638,6 @@ class KindredViewModel(
         }
         if (hasMedia) {
             activeMediaUploadJob = job
-        }
-    }
-
-    fun toggleProfilePostPin(postId: String) {
-        val cleanPostId = postId.trim()
-        if (cleanPostId.isBlank() || currentUserId.isBlank()) return
-        viewModelScope.launch {
-            socialRepo.toggleProfilePostPin(cleanPostId)
-                .onSuccess { isPinned ->
-                    _actionStatusMessage.value = if (isPinned) "Post pinned to your profile" else "Post unpinned from your profile"
-                }
-                .onFailure { error ->
-                    _actionStatusMessage.value = error.localizedMessage ?: "Could not update pinned post"
-                }
         }
     }
 
@@ -3860,7 +3775,6 @@ class KindredViewModel(
             cacheKey = "fpost_${post.id}",
             inlineDataUrl = post.mediaDataUrl,
             chunkCount = post.chunkCount,
-            chunksCollection = socialRepo.feedPostChunksRef(post.id),
             storagePath = post.mediaStoragePath
         )
     }

@@ -5,11 +5,9 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
 import android.net.Uri
-import android.os.Build
 import android.os.Looper
 import android.provider.Settings
 import androidx.core.content.ContextCompat
@@ -20,20 +18,10 @@ import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineExceptionHandler
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.math.atan2
@@ -48,8 +36,6 @@ data class ResolvedDeviceLocation(
     val exactLongitude: Double,
     val coarseLatitude: Double,
     val coarseLongitude: Double,
-    val cityLabel: String,
-    val countryName: String = "",
     val isLiveGps: Boolean
 )
 
@@ -158,61 +144,17 @@ object LocationAndGeoHelper {
             Priority.PRIORITY_BALANCED_POWER_ACCURACY
         }
 
-        val geocodeMutex = kotlinx.coroutines.sync.Mutex()
-        val scopeErrorHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
-            android.util.Log.w("LocationAndGeoHelper", "Location resolver coroutine error", throwable)
-        }
-        val resolverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + scopeErrorHandler)
-        var lastGeocodedLat: Double? = null
-        var lastGeocodedLng: Double? = null
-        var cachedCityLabel: String? = null
-        var cachedCountryName = ""
-
         fun emitLocation(location: Location) {
-            resolverScope.launch {
-                val (city, country) = run {
-                    val (prevLat, prevLng, prevCity, prevCountry) = geocodeMutex.withLock {
-                        listOf(lastGeocodedLat, lastGeocodedLng, cachedCityLabel, cachedCountryName)
-                    }
-                    val latD = prevLat as? Double
-                    val lngD = prevLng as? Double
-                    val cityS = prevCity as? String
-                    val countryS = (prevCountry as? String).orEmpty()
-
-                    val movedFar = latD == null || lngD == null ||
-                        calculateDistanceKm(
-                            latD,
-                            lngD,
-                            location.latitude,
-                            location.longitude
-                        ) >= 1.0
-                    if (movedFar || cityS == null) {
-                        val resolvedPair = reverseGeocodeLocation(appContext, location.latitude, location.longitude)
-                        geocodeMutex.withLock {
-                            lastGeocodedLat = location.latitude
-                            lastGeocodedLng = location.longitude
-                            cachedCityLabel = resolvedPair.first
-                            cachedCountryName = resolvedPair.second
-                        }
-                        resolvedPair
-                    } else {
-                        cityS to countryS
-                    }
-                }
-
-                runCatching {
-                    trySend(
-                        ResolvedDeviceLocation(
-                            exactLatitude = location.latitude,
-                            exactLongitude = location.longitude,
-                            coarseLatitude = roundToCoarse(location.latitude),
-                            coarseLongitude = roundToCoarse(location.longitude),
-                            cityLabel = city,
-                            countryName = country,
-                            isLiveGps = true
-                        )
+            runCatching {
+                trySend(
+                    ResolvedDeviceLocation(
+                        exactLatitude = location.latitude,
+                        exactLongitude = location.longitude,
+                        coarseLatitude = roundToCoarse(location.latitude),
+                        coarseLongitude = roundToCoarse(location.longitude),
+                        isLiveGps = true
                     )
-                }
+                )
             }
         }
 
@@ -242,14 +184,12 @@ object LocationAndGeoHelper {
         }.getOrDefault(false)
 
         if (!started) {
-            resolverScope.cancel()
             close()
             return@callbackFlow
         }
 
         awaitClose {
             runCatching { client.removeLocationUpdates(callback) }
-            resolverScope.cancel()
         }
     }
 
@@ -298,56 +238,12 @@ object LocationAndGeoHelper {
         }
 
         val location = currentLocation ?: return null
-        val (city, country) = reverseGeocodeLocation(context, location.latitude, location.longitude)
         return ResolvedDeviceLocation(
             exactLatitude = location.latitude,
             exactLongitude = location.longitude,
             coarseLatitude = roundToCoarse(location.latitude),
             coarseLongitude = roundToCoarse(location.longitude),
-            cityLabel = city,
-            countryName = country,
             isLiveGps = true
         )
-    }
-
-    @Suppress("DEPRECATION")
-    private suspend fun reverseGeocodeLocation(
-        context: Context,
-        latitude: Double,
-        longitude: Double
-    ): Pair<String, String> = withContext(Dispatchers.IO) {
-        if (!Geocoder.isPresent()) {
-            return@withContext formatCoordFallback(latitude, longitude) to ""
-        }
-        try {
-            val geocoder = Geocoder(context.applicationContext, Locale.getDefault())
-            val addresses = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                suspendCancellableCoroutine { cont ->
-                    geocoder.getFromLocation(latitude, longitude, 1) { list ->
-                        cont.resume(list)
-                    }
-                }
-            } else {
-                geocoder.getFromLocation(latitude, longitude, 1)
-            }
-            val first = addresses?.firstOrNull()
-            val locality = first?.locality ?: first?.subAdminArea ?: first?.adminArea
-            val region = first?.adminArea ?: first?.countryCode
-            val country = first?.countryName.orEmpty().trim()
-            val cityText = when {
-                !locality.isNullOrBlank() && !region.isNullOrBlank() && locality != region ->
-                    "$locality, $region"
-                !locality.isNullOrBlank() -> locality
-                !region.isNullOrBlank() -> region
-                else -> formatCoordFallback(latitude, longitude)
-            }
-            cityText to country
-        } catch (_: Exception) {
-            formatCoordFallback(latitude, longitude) to ""
-        }
-    }
-
-    private fun formatCoordFallback(lat: Double, lng: Double): String {
-        return String.format(Locale.US, "Area %.2f, %.2f", roundToCoarse(lat), roundToCoarse(lng))
     }
 }

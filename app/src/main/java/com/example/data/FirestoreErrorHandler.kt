@@ -2,9 +2,6 @@ package com.example.data
 
 import android.util.Log
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.firestore.DocumentSnapshot
-import com.google.firebase.firestore.FirebaseFirestoreException
-import com.google.firebase.firestore.QuerySnapshot
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
@@ -18,37 +15,19 @@ enum class OperationType(val value: String) {
     WRITE("write"),
 }
 
-inline fun <reified T : Any> DocumentSnapshot.toObjectSafe(
-    behavior: DocumentSnapshot.ServerTimestampBehavior = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-): T? {
-    if (!exists()) return null
-    return try {
-        toObject(T::class.java, behavior)
-    } catch (t: Throwable) {
-        Log.w(
-            "FirestoreDeser",
-            "Skipping malformed ${T::class.java.simpleName} doc=$id: ${t.message}"
-        )
-        null
-    }
-}
-
-inline fun <reified T : Any> QuerySnapshot.toObjectsSafe(
-    behavior: DocumentSnapshot.ServerTimestampBehavior = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-): List<T> {
-    if (isEmpty) return emptyList()
-    return documents.mapNotNull { doc ->
-        doc.toObjectSafe<T>(behavior)
-    }
-}
-
 fun handleFirestoreError(
+    exception: Throwable,
+    operationType: OperationType,
+    path: String?
+): String = handleD1Error(exception, operationType, path)
+
+fun handleD1Error(
     exception: Throwable,
     operationType: OperationType,
     path: String?
 ): String {
     val causes = generateSequence(exception) { it.cause }
-    val rootError = causes.firstOrNull { it is FirebaseFirestoreException }
+    val rootError = causes.firstOrNull { it is D1ApiException }
         ?: causes.firstOrNull { it !is CancellationException }
         ?: exception
 
@@ -70,6 +49,10 @@ fun handleFirestoreError(
     }
 
     val errorInfoJson = JSONObject().apply {
+        if (rootError is D1ApiException) {
+            put("httpStatus", rootError.httpStatus)
+            put("errorCode", rootError.errorCode)
+        }
         put("error", rootError.message ?: rootError.toString())
         put("operationType", operationType.value)
         put("path", path)
@@ -77,6 +60,6 @@ fun handleFirestoreError(
     }
 
     val jsonString = errorInfoJson.toString()
-    Log.e("FirestoreError", "Firestore Error: $jsonString")
+    Log.e("D1DataError", "D1 API Error: $jsonString")
     return jsonString
 }

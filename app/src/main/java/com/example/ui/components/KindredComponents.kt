@@ -16,8 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -44,7 +42,6 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.PlayfairDisplayFamily
-import com.example.util.LocationAndGeoHelper
 import com.example.util.MediaImageHelper
 import kotlin.math.abs
 
@@ -138,45 +135,6 @@ fun ProfileAvatarImage(
                 fontWeight = FontWeight.Bold,
                 fontSize = initialsFontSizeSp.sp,
                 color = Color.White
-            )
-        }
-    }
-}
-
-@Composable
-fun LocationDistancePill(
-    cityLabel: String,
-    distanceKm: Double?,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(50),
-        color = Color.Black.copy(alpha = 0.42f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f))
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Filled.LocationOn,
-                contentDescription = null,
-                tint = ChampagneGold,
-                modifier = Modifier.size(14.dp)
-            )
-            val label = if (distanceKm != null) {
-                "${LocationAndGeoHelper.formatDistanceLabel(distanceKm)} • $cityLabel"
-            } else {
-                cityLabel
-            }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
             )
         }
     }

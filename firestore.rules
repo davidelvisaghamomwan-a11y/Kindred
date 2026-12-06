@@ -102,8 +102,6 @@ service cloud.firestore {
              data.age is int && data.age >= 18 && data.age <= 99 &&
              data.gender in ['Woman', 'Man', 'Non-binary'] &&
              data.bio is string && data.bio.size() <= 500 &&
-             data.cityLabel is string && data.cityLabel.size() <= 80 &&
-             (!('country' in data) || (data.country is string && data.country.size() <= 80)) &&
              data.coarseLatitude is number && data.coarseLatitude >= -90.0 && data.coarseLatitude <= 90.0 &&
              data.coarseLongitude is number && data.coarseLongitude >= -180.0 && data.coarseLongitude <= 180.0 &&
              data.interests is list && data.interests.size() <= 12 &&
@@ -466,7 +464,7 @@ service cloud.firestore {
                                  incoming().targetUid == targetUid &&
                                  incoming().displayName is string && incoming().displayName.size() <= 40 &&
                                  incoming().keys().hasAll(['userId', 'targetUid', 'displayName', 'createdAt']) &&
-                                 incoming().keys().hasOnly(['userId', 'targetUid', 'displayName', 'age', 'cityLabel', 'country', 'photoDataUrl', 'createdAt']) &&
+                                 incoming().keys().hasOnly(['userId', 'targetUid', 'displayName', 'age', 'photoDataUrl', 'createdAt']) &&
                                  isValidTimestamp(incoming().createdAt);
 
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(targetUid);
@@ -592,10 +590,9 @@ service cloud.firestore {
              request.resource.data.get('testCommunityId', '') == resource.data.get('testCommunityId', '') &&
              (!resource.data.get('isTestAccount', false) || (!request.resource.data.get('isVerified', false) && request.resource.data.get('verifiedTier', '') == '')) &&
              isValidTimestamp(request.resource.data.updatedAt) &&
-             (!changed.hasAny(['pinnedPostIds']) ||
-               (request.resource.data.get('pinnedPostIds', []) is list &&
-                request.resource.data.get('pinnedPostIds', []).size() <= 3)) &&
-             changed.hasOnly(['displayName', 'age', 'dateOfBirth', 'gender', 'bio', 'cityLabel', 'country', 'coarseLatitude', 'coarseLongitude', 'geohash', 'geohash3', 'geohash4', 'interests', 'photoDataUrl', 'photoStoragePath', 'profilePhotos', 'photoStoragePaths', 'avatarSeed', 'discoverable', 'profileCompleted', 'hideOnlineStatus', 'photosVisibility', 'videosVisibility', 'infoVisibility', 'username', 'usernameChangeMonth', 'usernameChangesInMonth', 'pronouns', 'profileLink', 'pageInfo', 'category', 'isVerified', 'verifiedTier', 'isTestAccount', 'testCommunityId', 'pinnedPostIds', 'createdAt', 'updatedAt']) &&
+             changed.hasOnly(['displayName', 'age', 'dateOfBirth', 'gender', 'bio', 'cityLabel', 'country', 'coarseLatitude', 'coarseLongitude', 'geohash', 'geohash3', 'geohash4', 'interests', 'photoDataUrl', 'photoStoragePath', 'profilePhotos', 'photoStoragePaths', 'avatarSeed', 'discoverable', 'profileCompleted', 'hideOnlineStatus', 'photosVisibility', 'videosVisibility', 'infoVisibility', 'username', 'usernameChangeMonth', 'usernameChangesInMonth', 'pronouns', 'profileLink', 'pageInfo', 'category', 'isVerified', 'verifiedTier', 'isTestAccount', 'testCommunityId', 'createdAt', 'updatedAt']) &&
+             (!changed.hasAny(['cityLabel']) || !('cityLabel' in request.resource.data)) &&
+             (!changed.hasAny(['country']) || !('country' in request.resource.data)) &&
              (
                !changed.hasAny(['isVerified', 'verifiedTier']) ||
                (
@@ -630,8 +627,8 @@ service cloud.firestore {
       allow create: if isOwner(userId) &&
                        isValidId(userId) &&
                        incoming().userId == request.auth.uid &&
-                       incoming().keys().hasAll(['userId', 'displayName', 'age', 'gender', 'bio', 'cityLabel', 'coarseLatitude', 'coarseLongitude', 'interests', 'avatarSeed', 'discoverable', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'age', 'dateOfBirth', 'gender', 'bio', 'cityLabel', 'country', 'coarseLatitude', 'coarseLongitude', 'geohash', 'geohash3', 'geohash4', 'interests', 'photoDataUrl', 'photoStoragePath', 'profilePhotos', 'photoStoragePaths', 'avatarSeed', 'discoverable', 'profileCompleted', 'suspended', 'hideOnlineStatus', 'photosVisibility', 'videosVisibility', 'infoVisibility', 'username', 'usernameChangeMonth', 'usernameChangesInMonth', 'pronouns', 'profileLink', 'pageInfo', 'category', 'isVerified', 'verifiedTier', 'isTestAccount', 'testCommunityId', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'age', 'gender', 'bio', 'coarseLatitude', 'coarseLongitude', 'interests', 'avatarSeed', 'discoverable', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'age', 'dateOfBirth', 'gender', 'bio', 'coarseLatitude', 'coarseLongitude', 'geohash', 'geohash3', 'geohash4', 'interests', 'photoDataUrl', 'photoStoragePath', 'profilePhotos', 'photoStoragePaths', 'avatarSeed', 'discoverable', 'profileCompleted', 'suspended', 'hideOnlineStatus', 'photosVisibility', 'videosVisibility', 'infoVisibility', 'username', 'usernameChangeMonth', 'usernameChangesInMonth', 'pronouns', 'profileLink', 'pageInfo', 'category', 'isVerified', 'verifiedTier', 'isTestAccount', 'testCommunityId', 'createdAt', 'updatedAt']) &&
                        isValidPublicProfile(incoming()) &&
                        !incoming().get('isVerified', false) &&
                        !incoming().get('isTestAccount', false) &&
@@ -735,8 +732,8 @@ service cloud.firestore {
                        isValidGeoCellId(cellId) &&
                        isValidId(userId) &&
                        incoming().userId == request.auth.uid &&
-                       incoming().keys().hasAll(['userId', 'geohash', 'cellPrecision', 'displayName', 'age', 'gender', 'bio', 'cityLabel', 'coarseLatitude', 'coarseLongitude', 'interests', 'avatarSeed', 'discoverable', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'geohash', 'cellPrecision', 'displayName', 'age', 'dateOfBirth', 'gender', 'bio', 'cityLabel', 'country', 'coarseLatitude', 'coarseLongitude', 'interests', 'photoDataUrl', 'photoStoragePath', 'profilePhotos', 'photoStoragePaths', 'avatarSeed', 'discoverable', 'profileCompleted', 'suspended', 'hideOnlineStatus', 'photosVisibility', 'videosVisibility', 'infoVisibility', 'isVerified', 'verifiedTier', 'isTestAccount', 'testCommunityId', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasAll(['userId', 'geohash', 'cellPrecision', 'displayName', 'age', 'gender', 'bio', 'coarseLatitude', 'coarseLongitude', 'interests', 'avatarSeed', 'discoverable', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'geohash', 'cellPrecision', 'displayName', 'age', 'dateOfBirth', 'gender', 'bio', 'coarseLatitude', 'coarseLongitude', 'interests', 'photoDataUrl', 'photoStoragePath', 'profilePhotos', 'photoStoragePaths', 'avatarSeed', 'discoverable', 'profileCompleted', 'suspended', 'hideOnlineStatus', 'photosVisibility', 'videosVisibility', 'infoVisibility', 'isVerified', 'verifiedTier', 'isTestAccount', 'testCommunityId', 'createdAt', 'updatedAt']) &&
                        isValidGeoCellProfile(incoming(), cellId) &&
                        !incoming().get('isTestAccount', false) &&
                        incoming().get('testCommunityId', '') == '' &&
@@ -757,8 +754,8 @@ service cloud.firestore {
                        incoming().get('suspended', false) == existing().get('suspended', false) &&
                        incoming().get('isTestAccount', false) == existing().get('isTestAccount', false) &&
                        incoming().get('testCommunityId', '') == existing().get('testCommunityId', '') &&
-                       incoming().keys().hasAll(['userId', 'geohash', 'cellPrecision', 'displayName', 'age', 'gender', 'bio', 'cityLabel', 'coarseLatitude', 'coarseLongitude', 'interests', 'avatarSeed', 'discoverable', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'geohash', 'cellPrecision', 'displayName', 'age', 'dateOfBirth', 'gender', 'bio', 'cityLabel', 'country', 'coarseLatitude', 'coarseLongitude', 'interests', 'photoDataUrl', 'photoStoragePath', 'profilePhotos', 'photoStoragePaths', 'avatarSeed', 'discoverable', 'profileCompleted', 'suspended', 'hideOnlineStatus', 'photosVisibility', 'videosVisibility', 'infoVisibility', 'isVerified', 'verifiedTier', 'isTestAccount', 'testCommunityId', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasAll(['userId', 'geohash', 'cellPrecision', 'displayName', 'age', 'gender', 'bio', 'coarseLatitude', 'coarseLongitude', 'interests', 'avatarSeed', 'discoverable', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'geohash', 'cellPrecision', 'displayName', 'age', 'dateOfBirth', 'gender', 'bio', 'coarseLatitude', 'coarseLongitude', 'interests', 'photoDataUrl', 'photoStoragePath', 'profilePhotos', 'photoStoragePaths', 'avatarSeed', 'discoverable', 'profileCompleted', 'suspended', 'hideOnlineStatus', 'photosVisibility', 'videosVisibility', 'infoVisibility', 'isVerified', 'verifiedTier', 'isTestAccount', 'testCommunityId', 'createdAt', 'updatedAt']) &&
                        isValidGeoCellProfile(incoming(), cellId) &&
                        (!incoming().get('isVerified', false) ||
                         getAfter(/databases/$(database)/documents/publicProfiles/$(userId)).data.get('isVerified', false) == true) &&
@@ -1291,7 +1288,6 @@ service cloud.firestore {
              data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 40 &&
              data.mediaType in ['PHOTO', 'VIDEO'] &&
              (!('authorPhoto' in data) || (data.authorPhoto is string && data.authorPhoto.size() <= 180000)) &&
-             (!('authorCountry' in data) || (data.authorCountry is string && data.authorCountry.size() <= 80)) &&
              (!('mediaDataUrl' in data) || (data.mediaDataUrl is string && data.mediaDataUrl.size() <= 920000)) &&
              (!('mediaStoragePath' in data) || isValidStoragePath(data.mediaStoragePath)) &&
              (!('thumbnailDataUrl' in data) || (data.thumbnailDataUrl is string && data.thumbnailDataUrl.size() <= 180000)) &&
@@ -1320,8 +1316,6 @@ service cloud.firestore {
              data.caption is string && data.caption.size() <= 1000 &&
              data.mediaType in ['NONE', 'TEXT', 'PHOTO', 'VIDEO'] &&
              (!('authorPhoto' in data) || (data.authorPhoto is string && data.authorPhoto.size() <= 180000)) &&
-             (!('authorCountry' in data) || (data.authorCountry is string && data.authorCountry.size() <= 80)) &&
-             (!('authorCity' in data) || (data.authorCity is string && data.authorCity.size() <= 80)) &&
              (!('mediaDataUrl' in data) || (data.mediaDataUrl is string && data.mediaDataUrl.size() <= 920000)) &&
              (!('mediaStoragePath' in data) || isValidStoragePath(data.mediaStoragePath)) &&
              (!('mediaUrls' in data) || (data.mediaUrls is list && data.mediaUrls.size() <= 6 && (data.mediaUrls.size() == 0 || (data.mediaUrls[0] is string && data.mediaUrls[0].size() <= 180000)))) &&
@@ -1348,7 +1342,7 @@ service cloud.firestore {
                        incoming().userId == request.auth.uid &&
                        isValidStory(incoming()) &&
                        incoming().keys().hasAll(['userId', 'authorName', 'mediaType', 'expiresAtMs', 'createdAt']) &&
-                       incoming().keys().hasOnly(['userId', 'authorName', 'authorPhoto', 'authorCountry', 'mediaType', 'mediaDataUrl', 'mediaStoragePath', 'thumbnailDataUrl', 'thumbnailStoragePath', 'caption', 'mediaDurationSec', 'chunkCount', 'viewerUids', 'likedByUids', 'expiresAt', 'expiresAtMs', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'authorName', 'authorPhoto', 'mediaType', 'mediaDataUrl', 'mediaStoragePath', 'thumbnailDataUrl', 'thumbnailStoragePath', 'caption', 'mediaDurationSec', 'chunkCount', 'viewerUids', 'likedByUids', 'expiresAt', 'expiresAtMs', 'createdAt']) &&
                        isValidTimestamp(incoming().createdAt);
 
       allow update: if isSignedIn() &&
@@ -1441,7 +1435,6 @@ service cloud.firestore {
                        incoming().authorName is string && incoming().authorName.size() >= 1 && incoming().authorName.size() <= 40 &&
                        incoming().caption is string && incoming().caption.size() <= 300 &&
                        (!('authorPhoto' in incoming()) || (incoming().authorPhoto is string && incoming().authorPhoto.size() <= 180000)) &&
-                       (!('authorCountry' in incoming()) || (incoming().authorCountry is string && incoming().authorCountry.size() <= 80)) &&
                        (!('mediaDataUrl' in incoming()) || (incoming().mediaDataUrl is string && incoming().mediaDataUrl.size() <= 920000)) &&
                        (!('mediaStoragePath' in incoming()) || isValidStoragePath(incoming().mediaStoragePath)) &&
                        (!('thumbnailDataUrl' in incoming()) || (incoming().thumbnailDataUrl is string && incoming().thumbnailDataUrl.size() <= 180000)) &&
@@ -1454,7 +1447,7 @@ service cloud.firestore {
                        (!('savedByUids' in incoming()) || (incoming().savedByUids is list && incoming().savedByUids.size() <= 1000)) &&
                        (!('commentCount' in incoming()) || (incoming().commentCount is int && incoming().commentCount >= 0)) &&
                        incoming().keys().hasAll(['userId', 'authorName', 'caption', 'mediaDurationSec', 'chunkCount', 'createdAt']) &&
-                       incoming().keys().hasOnly(['userId', 'authorName', 'authorPhoto', 'authorCountry', 'caption', 'mediaDataUrl', 'mediaStoragePath', 'thumbnailDataUrl', 'thumbnailStoragePath', 'mediaMimeType', 'mediaDurationSec', 'mediaByteSize', 'chunkCount', 'likedByUids', 'savedByUids', 'commentCount', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'authorName', 'authorPhoto', 'caption', 'mediaDataUrl', 'mediaStoragePath', 'thumbnailDataUrl', 'thumbnailStoragePath', 'mediaMimeType', 'mediaDurationSec', 'mediaByteSize', 'chunkCount', 'likedByUids', 'savedByUids', 'commentCount', 'createdAt']) &&
                        isValidTimestamp(incoming().createdAt);
 
       allow update: if isSignedIn() &&
@@ -1527,7 +1520,7 @@ service cloud.firestore {
                        incoming().userId == request.auth.uid &&
                        isValidFeedPost(incoming()) &&
                        incoming().keys().hasAll(['userId', 'authorName', 'caption', 'mediaType', 'createdAt']) &&
-                       incoming().keys().hasOnly(['userId', 'authorName', 'authorPhoto', 'authorCountry', 'authorCity', 'caption', 'mediaType', 'mediaDataUrl', 'mediaStoragePath', 'mediaUrls', 'mediaStoragePaths', 'thumbnailDataUrl', 'thumbnailStoragePath', 'mediaMimeType', 'mediaDurationSec', 'mediaByteSize', 'chunkCount', 'likedByUids', 'savedByUids', 'commentCount', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'authorName', 'authorPhoto', 'caption', 'mediaType', 'mediaDataUrl', 'mediaStoragePath', 'mediaUrls', 'mediaStoragePaths', 'thumbnailDataUrl', 'thumbnailStoragePath', 'mediaMimeType', 'mediaDurationSec', 'mediaByteSize', 'chunkCount', 'likedByUids', 'savedByUids', 'commentCount', 'createdAt']) &&
                        isValidTimestamp(incoming().createdAt);
 
       allow update: if isSignedIn() &&

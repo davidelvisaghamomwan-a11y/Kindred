@@ -100,7 +100,6 @@ import com.example.model.FeedPost
 import com.example.model.PublicProfile
 import com.example.model.VideoPost
 import com.example.ui.theme.CoralRose
-import com.example.util.CountryFlagHelper
 import com.example.util.MediaImageHelper
 import com.example.video.ReelsPlaybackEngine
 import kotlinx.coroutines.delay
@@ -547,10 +546,6 @@ private fun ExploreFullScreenFeedPage(
         if (u.isNotBlank()) "@$u" else displayAuthorName
     }
     val displayAuthorPhoto = authorProfile?.activeProfilePhotoUrl() ?: post.authorPhoto
-    val flag = CountryFlagHelper.flagEmojiForCountry(
-        authorProfile?.country?.takeIf { it.isNotBlank() } ?: post.authorCountry.orEmpty()
-    )
-    val cityLabel = post.authorCity?.takeIf { it.isNotBlank() } ?: authorProfile?.cityLabel.orEmpty()
     val timeLabel = remember(post.createdAt) {
         post.createdAt?.toDate()?.let { date ->
             val diffMin = ((System.currentTimeMillis() - date.time).coerceAtLeast(0L)) / 60_000L
@@ -765,10 +760,9 @@ private fun ExploreFullScreenFeedPage(
             authorPhoto = displayAuthorPhoto,
             authorUserId = post.userId,
             subtitle = listOfNotNull(
-                if (isVideo) "Original audio • Reel" else cityLabel.takeIf { it.isNotBlank() },
+                if (isVideo) "Original audio • Reel" else null,
                 timeLabel
             ).joinToString(" • "),
-            flag = flag,
             caption = post.caption,
             captionExpanded = captionExpanded,
             onToggleCaption = { captionExpanded = !captionExpanded },
@@ -932,9 +926,6 @@ private fun ExploreFullScreenReelPage(
         if (u.isNotBlank()) "@$u" else displayAuthorName
     }
     val displayAuthorPhoto = authorProfile?.activeProfilePhotoUrl() ?: videoPost.authorPhoto
-    val flag = CountryFlagHelper.flagEmojiForCountry(
-        authorProfile?.country?.takeIf { it.isNotBlank() } ?: videoPost.authorCountry.orEmpty()
-    )
 
     BoxWithConstraints(
         modifier = Modifier
@@ -1040,7 +1031,6 @@ private fun ExploreFullScreenReelPage(
             authorPhoto = displayAuthorPhoto,
             authorUserId = videoPost.userId,
             subtitle = "Original audio • Reel",
-            flag = flag,
             caption = videoPost.caption,
             captionExpanded = captionExpanded,
             onToggleCaption = { captionExpanded = !captionExpanded },
@@ -1150,7 +1140,6 @@ private fun ExploreFullScreenBottomOverlay(
     authorPhoto: String?,
     authorUserId: String,
     subtitle: String,
-    flag: String,
     caption: String,
     captionExpanded: Boolean,
     onToggleCaption: () -> Unit,
@@ -1230,22 +1219,14 @@ private fun ExploreFullScreenBottomOverlay(
                                 initialsFontSizeSp = 15
                             )
                             Column(modifier = Modifier.weight(1f, fill = false)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = authorHandle,
-                                        color = Color.White,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (flag.isNotBlank()) {
-                                        Text(text = flag, fontSize = 13.sp)
-                                    }
-                                }
+                                Text(
+                                    text = authorHandle,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
 

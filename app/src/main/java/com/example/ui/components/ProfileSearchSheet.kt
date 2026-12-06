@@ -26,7 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -62,7 +61,6 @@ import com.example.R
 import com.example.model.DiscoveryCandidate
 import com.example.model.PublicProfile
 import com.example.ui.theme.CoralRose
-import com.example.util.LocationAndGeoHelper
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -108,34 +106,21 @@ fun ProfileSearchContent(
     onClose: () -> Unit = {}
 ) {
     var searchQuery by remember { mutableStateOf("") }
-    var selectedCountryFilter by remember { mutableStateOf<String?>(null) }
     var inspectingCandidate by remember { mutableStateOf<DiscoveryCandidate?>(null) }
     var reportTarget by remember { mutableStateOf<PublicProfile?>(null) }
     var blockTarget by remember { mutableStateOf<PublicProfile?>(null) }
 
-    val availableCountries = remember(searchableProfiles) {
-        searchableProfiles
-            .map { it.profile.country.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .sorted()
-    }
-
-    val filteredResults = remember(searchableProfiles, searchQuery, selectedCountryFilter) {
+    val filteredResults = remember(searchableProfiles, searchQuery) {
         val q = searchQuery.trim()
         searchableProfiles
             .filter { candidate ->
                 val profile = candidate.profile
-                val matchesCountry = selectedCountryFilter == null ||
-                    profile.country.equals(selectedCountryFilter, ignoreCase = true)
-                val matchesQuery = if (q.isBlank()) {
+                if (q.isBlank()) {
                     true
                 } else {
                     profile.displayName.contains(q, ignoreCase = true) ||
-                        profile.cityLabel.contains(q, ignoreCase = true) ||
-                        profile.country.contains(q, ignoreCase = true)
+                        profile.username.contains(q, ignoreCase = true)
                 }
-                matchesCountry && matchesQuery
             }
             .sortedWith(
                 compareByDescending<DiscoveryCandidate> {
@@ -236,40 +221,6 @@ fun ProfileSearchContent(
                 .testTag("profile_search_input")
         )
 
-        if (availableCountries.size > 1) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = selectedCountryFilter == null,
-                    onClick = { selectedCountryFilter = null },
-                    label = { Text("All Countries") },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = CoralRose.copy(alpha = 0.2f),
-                        selectedLabelColor = CoralRose
-                    ),
-                    modifier = Modifier.testTag("search_country_chip_all")
-                )
-                availableCountries.forEach { country ->
-                    FilterChip(
-                        selected = selectedCountryFilter == country,
-                        onClick = {
-                            selectedCountryFilter = if (selectedCountryFilter == country) null else country
-                        },
-                        label = { Text(country) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = CoralRose.copy(alpha = 0.2f),
-                            selectedLabelColor = CoralRose
-                        ),
-                        modifier = Modifier.testTag("search_country_chip_$country")
-                    )
-                }
-            }
-        }
-
         Text(
             text = "${filteredResults.size} ${if (filteredResults.size == 1) "profile" else "profiles"} found",
             style = MaterialTheme.typography.labelMedium,
@@ -294,7 +245,7 @@ fun ProfileSearchContent(
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        text = "Try searching another name, city, or country.",
+                        text = "Try searching another name or username.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -348,33 +299,18 @@ fun ProfileSearchContent(
                                 )
 
                                 Column(modifier = Modifier.weight(1f)) {
-                                    val flag = profile.flagEmoji()
                                     Text(
-                                        text = if (flag.isNotBlank()) "${profile.displayName}, ${profile.age} $flag" else "${profile.displayName}, ${profile.age}",
+                                        text = "${profile.displayName}, ${profile.age}",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
 
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.LocationOn,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(14.dp)
-                                        )
+                                    val handle = profile.username.trim().takeIf { it.isNotBlank() }?.let { "@$it" }
+                                    if (handle != null) {
                                         Text(
-                                            text = buildString {
-                                                append(profile.formattedLocation())
-                                                if (candidate.distanceKm > 0.0) {
-                                                    append(" • ")
-                                                    append(LocationAndGeoHelper.formatDistanceLabel(candidate.distanceKm))
-                                                }
-                                            },
+                                            text = handle,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,

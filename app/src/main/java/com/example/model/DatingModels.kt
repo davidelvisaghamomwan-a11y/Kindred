@@ -1,7 +1,6 @@
 package com.example.model
 
 import androidx.annotation.Keep
-import com.example.util.CountryFlagHelper
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
@@ -37,8 +36,6 @@ data class PublicProfile(
     val dateOfBirth: String = "",
     val gender: String = "Woman",
     val bio: String = "",
-    val cityLabel: String = "San Francisco",
-    val country: String = "United States",
     val coarseLatitude: Double = 37.77,
     val coarseLongitude: Double = -122.42,
     val geohash: String = "",
@@ -68,7 +65,6 @@ data class PublicProfile(
     val verifiedTier: String = "",
     @get:PropertyName("isTestAccount") @field:PropertyName("isTestAccount") val isTestAccount: Boolean = false,
     val testCommunityId: String = "",
-    val pinnedPostIds: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -100,11 +96,6 @@ data class PublicProfile(
     fun auditProfilePhotos(): com.example.util.ProfilePhotoAuditReport =
         com.example.util.ProfilePhotoAudit.audit(this)
 
-    fun flagEmoji(): String = CountryFlagHelper.flagEmojiForCountry(country)
-
-    fun formattedNameAgeWithFlag(): String =
-        CountryFlagHelper.nameAgeWithFlag(displayName, age, country)
-
     fun isPrivateAccount(): Boolean =
         photosVisibility != VisibilityLevel.EVERYONE &&
             videosVisibility != VisibilityLevel.EVERYONE &&
@@ -115,18 +106,6 @@ data class PublicProfile(
             photosVisibility != VisibilityLevel.EVERYONE ||
             videosVisibility != VisibilityLevel.EVERYONE ||
             infoVisibility != VisibilityLevel.EVERYONE
-
-    fun formattedLocation(): String {
-        val cleanCity = cityLabel.trim()
-        val cleanCountry = country.trim()
-        return when {
-            cleanCity.isNotBlank() && cleanCountry.isNotBlank() &&
-                !cleanCity.contains(cleanCountry, ignoreCase = true) -> "$cleanCity, $cleanCountry"
-            cleanCity.isNotBlank() -> cleanCity
-            cleanCountry.isNotBlank() -> cleanCountry
-            else -> "Nearby"
-        }
-    }
 }
 
 object VisibilityLevel {
@@ -159,6 +138,10 @@ data class MatchRecord(
     val participantUids: List<String> = emptyList(),
     val createdBy: String = "",
     val conversationType: String = "MATCH",
+    val title: String = "",
+    val avatarUrl: String = "",
+    val creatorUid: String = "",
+    val lastMessageId: String = "",
     val lastMessageText: String? = null,
     val lastMessageSenderId: String? = null,
     val lastMessageAt: Timestamp? = null,
@@ -472,8 +455,6 @@ data class FavoriteRecord(
     val targetUid: String = "",
     val displayName: String = "",
     val age: Long = 25L,
-    val cityLabel: String = "",
-    val country: String = "",
     val photoDataUrl: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
@@ -485,7 +466,6 @@ data class StoryItem(
     val userId: String = "",
     val authorName: String = "",
     val authorPhoto: String? = null,
-    val authorCountry: String? = null,
     val mediaType: String = "PHOTO",
     val mediaDataUrl: String? = null,
     val mediaStoragePath: String? = null,
@@ -544,7 +524,6 @@ data class VideoPost(
     val userId: String = "",
     val authorName: String = "",
     val authorPhoto: String? = null,
-    val authorCountry: String? = null,
     val caption: String = "",
     val mediaDataUrl: String? = null,
     val mediaStoragePath: String? = null,
@@ -573,8 +552,6 @@ data class FeedPost(
     val authorId: String = "",
     val authorName: String = "",
     val authorPhoto: String? = null,
-    val authorCountry: String? = null,
-    val authorCity: String? = null,
     val caption: String = "",
     val mediaType: String = "NONE",
     val mediaDataUrl: String? = null,
@@ -593,7 +570,6 @@ data class FeedPost(
     val savedByUids: List<String> = emptyList(),
     val commentCount: Long = 0L,
     val commentsCount: Long = 0L,
-    val location: String = "",
     @get:PropertyName("isTestAccount") @field:PropertyName("isTestAccount") val isTestAccount: Boolean = false,
     val testCommunityId: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
@@ -756,8 +732,6 @@ data class ActiveMemberPresenceItem(
 data class SuggestedFriendItem(
     val profile: PublicProfile,
     val sharedInterests: List<String>,
-    val sameCity: Boolean,
-    val sameCountry: Boolean,
     val distanceKm: Double,
     val score: Int
 )
@@ -822,40 +796,6 @@ object KindredConstants {
 
     val GENDER_OPTIONS = listOf("Woman", "Man", "Non-binary")
     val INTERESTED_IN_OPTIONS = listOf("Everyone", "Women", "Men", "Non-binary")
-
-    val COUNTRY_CITIES: LinkedHashMap<String, List<String>> = linkedMapOf(
-        "United States" to listOf("San Francisco", "New York", "Los Angeles", "Chicago", "Austin", "Seattle", "Miami"),
-        "United Kingdom" to listOf("London", "Manchester", "Edinburgh", "Bristol", "Birmingham", "Leeds"),
-        "Canada" to listOf("Toronto", "Vancouver", "Montreal", "Calgary", "Ottawa", "Halifax"),
-        "Nigeria" to listOf("Lagos", "Abuja", "Port Harcourt", "Ibadan", "Enugu", "Kano"),
-        "France" to listOf("Paris", "Lyon", "Marseille", "Bordeaux", "Nice", "Toulouse"),
-        "Germany" to listOf("Berlin", "Munich", "Hamburg", "Frankfurt", "Cologne", "Stuttgart"),
-        "Spain" to listOf("Madrid", "Barcelona", "Valencia", "Seville", "Bilbao", "Malaga"),
-        "Italy" to listOf("Rome", "Milan", "Florence", "Naples", "Turin", "Bologna"),
-        "Netherlands" to listOf("Amsterdam", "Rotterdam", "Utrecht", "The Hague", "Eindhoven"),
-        "Australia" to listOf("Sydney", "Melbourne", "Brisbane", "Perth", "Adelaide"),
-        "Japan" to listOf("Tokyo", "Osaka", "Kyoto", "Yokohama", "Fukuoka", "Sapporo"),
-        "South Korea" to listOf("Seoul", "Busan", "Incheon", "Daegu", "Jeju"),
-        "India" to listOf("Mumbai", "Bengaluru", "New Delhi", "Hyderabad", "Pune", "Chennai"),
-        "Brazil" to listOf("São Paulo", "Rio de Janeiro", "Belo Horizonte", "Curitiba", "Florianópolis"),
-        "Kenya" to listOf("Nairobi", "Mombasa", "Kisumu", "Nakuru", "Eldoret"),
-        "South Africa" to listOf("Cape Town", "Johannesburg", "Durban", "Pretoria", "Stellenbosch"),
-        "Ghana" to listOf("Accra", "Kumasi", "Tamale", "Takoradi", "Cape Coast"),
-        "United Arab Emirates" to listOf("Dubai", "Abu Dhabi", "Sharjah", "Ajman"),
-        "Singapore" to listOf("Central Singapore", "Marina Bay", "Orchard", "Tampines", "Jurong"),
-        "Mexico" to listOf("Mexico City", "Guadalajara", "Monterrey", "Playa del Carmen", "Oaxaca")
-    )
-
-    val COUNTRY_OPTIONS: List<String> = COUNTRY_CITIES.keys.toList()
-
-    fun citiesForCountry(country: String): List<String> {
-        val exact = COUNTRY_CITIES[country.trim()]
-        if (exact != null) return exact
-        return COUNTRY_CITIES.entries
-            .firstOrNull { it.key.equals(country.trim(), ignoreCase = true) }
-            ?.value
-            ?: emptyList()
-    }
 
     val REPORT_REASONS = listOf(
         "Harassment or abusive behavior",
@@ -970,12 +910,59 @@ data class ProfileVerificationRecord(
     val billingOrderId: String = "",
     val paymentStatus: String = "NONE",
     val verificationStatus: String = "UNVERIFIED",
+    val verifiedTier: String = "",
+    val reviewNotes: String = "",
     val paidUntilMs: Long = 0L,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     val isFullyVerified: Boolean
         get() = verificationStatus == "VERIFIED" &&
             phoneVerified &&
-            selfieCaptured &&
-            paymentStatus == "ACTIVE"
+            selfieCaptured
 }
+
+@Keep
+data class StoryCommentRecord(
+    val id: String = "",
+    val storyId: String = "",
+    val userId: String = "",
+    val authorName: String = "",
+    val authorPhotoUrl: String? = null,
+    val text: String = "",
+    val createdAt: Timestamp? = null
+)
+
+@Keep
+data class CoinWalletRecord(
+    val userId: String = "",
+    val balance: Long = 0L,
+    val totalEarned: Long = 0L,
+    val totalSpent: Long = 0L,
+    val updatedAtMs: Long = 0L
+)
+
+@Keep
+data class CoinTransactionRecord(
+    val id: String = "",
+    val userId: String = "",
+    val amount: Long = 0L,
+    val transactionType: String = "",
+    val referenceId: String = "",
+    val note: String = "",
+    val createdAtMs: Long = 0L
+)
+
+@Keep
+data class GiftRecord(
+    val id: String = "",
+    val senderUid: String = "",
+    val recipientUid: String = "",
+    val giftCode: String = "",
+    val giftName: String = "",
+    val coinCost: Long = 0L,
+    val contextType: String = "PROFILE",
+    val contextId: String = "",
+    val message: String = "",
+    val createdAtMs: Long = 0L
+)
+

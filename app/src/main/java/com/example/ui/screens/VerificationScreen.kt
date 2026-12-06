@@ -119,8 +119,6 @@ import com.example.ui.components.VerifiedBadgeIcon
 import com.example.ui.theme.EmeraldMint
 import com.example.util.MediaImageHelper
 import com.example.verification.CountryDialCode
-import com.example.verification.KindredBillingManager
-import com.example.verification.KindredBillingUiState
 import com.example.verification.PhoneOtpSendResult
 import com.example.verification.PhoneVerificationHelper
 import com.google.firebase.Firebase
@@ -153,46 +151,13 @@ fun VerificationScreen(
         onDone: (Boolean, String?) -> Unit
     ) -> Unit,
     onStatusMessage: (String) -> Unit = {},
-    enableBillingClient: Boolean = true,
+    @Suppress("UNUSED_PARAMETER") enableBillingClient: Boolean = false,
     initialLinkedAccountPhone: String? = null,
     isModerator: Boolean = false
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val scope = rememberCoroutineScope()
-
-    val billingManager = remember(enableBillingClient) {
-        if (!enableBillingClient) {
-            null
-        } else {
-            runCatching {
-                KindredBillingManager(context) { payload ->
-                    onActivateSubscription(
-                        payload.plan,
-                        payload.formattedPrice,
-                        payload.purchaseToken,
-                        payload.orderId
-                    ) { success, err ->
-                        if (!success && !err.isNullOrBlank()) {
-                            onStatusMessage(err)
-                        }
-                    }
-                }
-            }.getOrNull()
-        }
-    }
-
-    LaunchedEffect(billingManager) {
-        billingManager?.startConnectionAndLoadPlans()
-    }
-    DisposableEffect(billingManager) {
-        onDispose {
-            billingManager?.release()
-        }
-    }
-
-    val billingState by (billingManager?.uiState?.collectAsStateWithLifecycle()
-        ?: remember { mutableStateOf(KindredBillingUiState()) })
 
     val firebasePhoneNumber = remember(initialLinkedAccountPhone) {
         initialLinkedAccountPhone ?: runCatching { Firebase.auth.currentUser?.phoneNumber }.getOrNull()
@@ -203,7 +168,7 @@ fun VerificationScreen(
     val isFullyVerified = myProfile?.isVerified == true || verification?.isFullyVerified == true
     val isPendingReview = !isFullyVerified &&
         verification?.verificationStatus == "IN_PROGRESS" &&
-        verification?.paymentStatus == "ACTIVE"
+        !verification.planId.isNullOrBlank()
 
     // Auto-sync linked Firebase phone number if the user already verified via Firebase Auth
     LaunchedEffect(firebasePhoneNumber, isPhoneVerified) {
@@ -921,57 +886,25 @@ fun VerificationScreen(
                             }
                         } else {
                             Text(
-                                text = "Choose a subscription plan processed through Google Play Billing (€1.99) to activate your Blue Tick badge.",
+                                text = "Select a verification badge tier to submit your phone and live selfie for Kindred review.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
 
                             BlueTickPlan.entries.forEach { plan ->
-                                val offer = billingState.offers[plan]
-                                val priceDisplay = offer?.formattedPrice ?: plan.defaultPriceDisplay
                                 val isSelected = selectedPlan == plan
                                 BlueTickPlanCard(
                                     plan = plan,
-                                    priceDisplay = priceDisplay,
+                                    priceDisplay = "Review",
                                     selected = isSelected,
                                     onSelect = { selectedPlan = plan }
                                 )
                             }
                         }
 
-                        val billingInfoMessage = billingState.lastError ?: billingState.storeAvailabilityMessage
-                        if (!isModerator && !billingInfoMessage.isNullOrBlank()) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("verification_billing_status_banner")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.Top,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Info,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = billingInfoMessage,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            }
-                        }
-
                         if (!isPhoneVerified || !isSelfieCaptured) {
                             Text(
-                                text = "Complete Step 1 (Phone OTP) and Step 2 (Live Selfie) above to unlock verification activation.",
+                                text = "Complete Step 1 (Phone OTP) and Step 2 (Live Selfie) above to unlock verification submission.",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.testTag("verification_prerequisites_hint")
@@ -989,31 +922,22 @@ fun VerificationScreen(
 
                         Button(
                             onClick = {
-                                if (isModerator) {
-                                    onActivateSubscription(
-                                        selectedPlan,
-                                        "Free",
-                                        "MODERATOR_AUTO_VERIFIED",
-                                        "MODERATOR_FREE"
-                                    ) { success, err ->
-                                        if (!success && !err.isNullOrBlank()) {
-                                            onStatusMessage(err)
-                                        }
-                                    }
-                                } else {
-                                    val hostActivity = activity
-                                    if (hostActivity == null || billingManager == null) {
-                                        onStatusMessage("Google Play Billing requires an active Android device session.")
-                                    } else {
-                                        billingManager.clearError()
-                                        billingManager.launchSubscriptionPurchase(hostActivity, selectedPlan)
+                                val modeToken = if (isModerator) "MODERATOR_AUTO_VERIFIED" else "D1_VERIFICATION_REQUEST"
+                                val orderTag = if (isModerator) "MODERATOR_FREE" else "D1_REVIEW"
+                                onActivateSubscription(
+                                    selectedPlan,
+                                    "Free",
+                                    modeToken,
+                                    orderTag
+                                ) { success, err ->
+                                    if (!success && !err.isNullOrBlank()) {
+                                        onStatusMessage(err)
                                     }
                                 }
                             },
                             enabled = isPhoneVerified &&
                                 isSelfieCaptured &&
                                 !isBusy &&
-                                !billingState.isLaunchingPurchase &&
                                 !isFullyVerified &&
                                 !isPendingReview,
                             colors = ButtonDefaults.buttonColors(
@@ -1025,7 +949,7 @@ fun VerificationScreen(
                                 .minimumInteractiveComponentSize()
                                 .testTag("verification_subscribe_button")
                         ) {
-                            if (billingState.isLaunchingPurchase || isBusy) {
+                            if (isBusy) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
                                     color = Color.White,
@@ -1041,30 +965,10 @@ fun VerificationScreen(
                                 } else if (isModerator) {
                                     "Activate Moderator Blue Tick (Free)"
                                 } else {
-                                    val price = billingState.offers[selectedPlan]?.formattedPrice ?: selectedPlan.defaultPriceDisplay
-                                    "${stringResource(R.string.verification_subscribe_cta)} • $price"
+                                    "Submit Blue Tick Verification"
                                 },
                                 fontWeight = FontWeight.Bold
                             )
-                        }
-
-                        if (!isModerator) {
-                            OutlinedButton(
-                                onClick = { billingManager?.restoreSubscriptions() },
-                                enabled = billingManager != null && !isBusy,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("verification_restore_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(stringResource(R.string.verification_restore_cta))
-                            }
                         }
                     }
                 }

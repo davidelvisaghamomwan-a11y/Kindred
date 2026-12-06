@@ -24,8 +24,6 @@ object ProfileContentMerge {
         val gender: String,
         val age: Long,
         val bio: String,
-        val cityLabel: String,
-        val country: String,
         val interests: List<String>,
         val dateOfBirth: String,
         val pronouns: String,
@@ -50,8 +48,6 @@ object ProfileContentMerge {
         computedAge: Int?,
         dateOfBirth: String?,
         bio: String,
-        cityLabel: String?,
-        country: String?,
         interests: List<String>,
         pronouns: String?,
         profileLink: String?,
@@ -67,10 +63,6 @@ object ProfileContentMerge {
         val nextGender = UsernameUtils.normalizeGender(gender ?: latest.gender, latest.gender)
         val nextAge = computedAge?.takeIf { it in 18..99 }?.toLong() ?: latest.age
         val nextBio = bio.trim().take(400)
-        val nextCity = cityLabel?.trim()?.take(80)?.ifBlank { latest.cityLabel }
-            ?: latest.cityLabel
-        val nextCountry = country?.trim()?.take(80)?.ifBlank { latest.country }
-            ?: latest.country
         val nextInterests = interests
             .map { it.trim().take(40) }
             .filter { it.isNotBlank() }
@@ -110,8 +102,6 @@ object ProfileContentMerge {
             "age" to nextAge,
             "gender" to nextGender,
             "bio" to nextBio,
-            "cityLabel" to nextCity,
-            "country" to nextCountry,
             "interests" to nextInterests,
             "profileCompleted" to true,
             "updatedAt" to FieldValue.serverTimestamp()
@@ -150,8 +140,6 @@ object ProfileContentMerge {
             gender = nextGender,
             age = nextAge,
             bio = nextBio,
-            cityLabel = nextCity,
-            country = nextCountry,
             interests = nextInterests,
             dateOfBirth = nextDob,
             pronouns = nextPronouns,

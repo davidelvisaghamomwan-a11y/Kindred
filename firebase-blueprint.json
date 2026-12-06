@@ -84,12 +84,6 @@
         "bio": {
           "type": "string"
         },
-        "cityLabel": {
-          "type": "string"
-        },
-        "country": {
-          "type": "string"
-        },
         "coarseLatitude": {
           "type": "number"
         },
@@ -199,7 +193,6 @@
         "age",
         "gender",
         "bio",
-        "cityLabel",
         "coarseLatitude",
         "coarseLongitude",
         "interests",
@@ -238,12 +231,6 @@
           ]
         },
         "bio": {
-          "type": "string"
-        },
-        "cityLabel": {
-          "type": "string"
-        },
-        "country": {
           "type": "string"
         },
         "coarseLatitude": {
@@ -320,7 +307,6 @@
         "age",
         "gender",
         "bio",
-        "cityLabel",
         "coarseLatitude",
         "coarseLongitude",
         "interests",
@@ -1073,12 +1059,6 @@
         "age": {
           "type": "integer"
         },
-        "cityLabel": {
-          "type": "string"
-        },
-        "country": {
-          "type": "string"
-        },
         "photoDataUrl": {
           "type": "string"
         },
@@ -1106,9 +1086,6 @@
           "type": "string"
         },
         "authorPhoto": {
-          "type": "string"
-        },
-        "authorCountry": {
           "type": "string"
         },
         "mediaType": {
@@ -1205,12 +1182,6 @@
           "type": "string"
         },
         "authorPhoto": {
-          "type": "string"
-        },
-        "authorCountry": {
-          "type": "string"
-        },
-        "authorCity": {
           "type": "string"
         },
         "caption": {
@@ -1334,9 +1305,6 @@
           "type": "string"
         },
         "authorPhoto": {
-          "type": "string"
-        },
-        "authorCountry": {
           "type": "string"
         },
         "caption": {

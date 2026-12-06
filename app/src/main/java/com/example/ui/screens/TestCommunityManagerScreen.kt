@@ -104,26 +104,18 @@ fun TestCommunityManagerScreen(
     BackHandler(onBack = onBack)
 
     var searchQuery by remember { mutableStateOf("") }
-    var selectedCountry by remember { mutableStateOf("All") }
     var selectedUids by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showBulkDeleteDialog by remember { mutableStateOf(false) }
     var deleteConfirmationInput by remember { mutableStateOf("") }
     var pendingSingleDeleteAccount by remember { mutableStateOf<TestCommunityAccountSummary?>(null) }
 
     val summary = overview.summary
-    val countries = remember(overview.accounts) {
-        listOf("All") + overview.accounts.map { it.country }.filter { it.isNotBlank() }.distinct().sorted()
-    }
-    val filteredAccounts = remember(overview.accounts, searchQuery, selectedCountry) {
+    val filteredAccounts = remember(overview.accounts, searchQuery) {
         val q = searchQuery.trim().lowercase()
         overview.accounts.filter { account ->
-            val countryOk = selectedCountry == "All" || account.country.equals(selectedCountry, ignoreCase = true)
-            val queryOk = q.isBlank() ||
+            q.isBlank() ||
                 account.displayName.lowercase().contains(q) ||
-                account.username.lowercase().contains(q) ||
-                account.country.lowercase().contains(q) ||
-                account.cityLabel.lowercase().contains(q)
-            countryOk && queryOk
+                account.username.lowercase().contains(q)
         }
     }
 
@@ -239,25 +231,13 @@ fun TestCommunityManagerScreen(
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
-                            placeholder = { Text("Search name, @username, city, country") },
+                            placeholder = { Text("Search name or @username") },
                             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                             singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("test_community_search_input")
                         )
-                        if (countries.size > 1) {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(countries, key = { "country_$it" }) { country ->
-                                    FilterChip(
-                                        selected = selectedCountry == country,
-                                        onClick = { selectedCountry = country },
-                                        label = { Text(country) },
-                                        modifier = Modifier.testTag("test_community_country_${country.lowercase()}")
-                                    )
-                                }
-                            }
-                        }
                         if (selectedUids.isNotEmpty()) {
                             Button(
                                 onClick = {
@@ -719,7 +699,7 @@ private fun TestAccountRowCard(
                     TestBadgePill(isTestAccount = true, isModerator = true)
                 }
                 Text(
-                    text = "@${account.username} • ${account.cityLabel}, ${account.country}",
+                    text = "@${account.username}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

@@ -55,8 +55,6 @@ class ExploreScreenUiTest {
             userId = "u_public",
             displayName = "Aria Chen",
             username = "aria.travels",
-            cityLabel = "Tokyo",
-            country = "Japan",
             interests = listOf("Photography"),
             photosVisibility = VisibilityLevel.EVERYONE,
             videosVisibility = VisibilityLevel.EVERYONE
@@ -195,9 +193,7 @@ class ExploreScreenUiTest {
         val creator = PublicProfile(
             userId = "u_creator",
             displayName = "Mateo Silva",
-            username = "mateo_surf",
-            cityLabel = "Lisbon",
-            country = "Portugal"
+            username = "mateo_surf"
         )
         val likedPhoto = mutableStateOf(false)
         val savedPhoto = mutableStateOf(false)
@@ -264,7 +260,11 @@ class ExploreScreenUiTest {
         composeTestRule.onNodeWithTag("explore_search_input").performTextInput("@mateo_surf")
         waitForTag("explore_user_row_${creator.userId}")
         composeTestRule.onNodeWithTag("explore_user_row_${creator.userId}").assertIsDisplayed()
-        composeTestRule.onNodeWithText("@mateo_surf • Lisbon, Portugal").assertIsDisplayed()
+        composeTestRule.onNode(
+            androidx.compose.ui.test.hasText("@mateo_surf") and
+                androidx.compose.ui.test.hasAnyAncestor(hasTestTag("explore_user_row_${creator.userId}")),
+            useUnmergedTree = true
+        ).assertIsDisplayed()
 
         // Clear and search by post caption keyword
         composeTestRule.onNodeWithTag("explore_search_clear").performClick()

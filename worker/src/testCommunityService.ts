@@ -45,8 +45,6 @@ export interface TestAccountRecord {
   seedIndex: number;
   username: string;
   displayName: string;
-  country: string;
-  cityLabel: string;
   gender: string;
   age: number;
   avatarUrl: string;
@@ -167,8 +165,6 @@ function parseAccountDoc(doc: FirestoreDocument): TestAccountRecord {
     seedIndex: num(d.seedIndex, 0),
     username: str(d.username),
     displayName: str(d.displayName),
-    country: str(d.country),
-    cityLabel: str(d.cityLabel),
     gender: str(d.gender, "Woman"),
     age: num(d.age, 25),
     avatarUrl: str(d.avatarUrl),
@@ -372,8 +368,6 @@ export async function generateTestCommunity(params: {
         dateOfBirth,
         gender: seed.gender,
         bio: seed.bio,
-        cityLabel: seed.cityLabel,
-        country: seed.country,
         coarseLatitude: fsDouble(seed.coarseLatitude),
         coarseLongitude: fsDouble(seed.coarseLongitude),
         geohash: geohash7,
@@ -397,7 +391,7 @@ export async function generateTestCommunity(params: {
         usernameChangesInMonth: 0,
         pronouns: seed.pronouns,
         profileLink: "",
-        pageInfo: `${seed.cityLabel}, ${seed.country}`,
+        pageInfo: "",
         category: seed.category,
         isVerified: false,
         verifiedTier: "",
@@ -431,8 +425,6 @@ export async function generateTestCommunity(params: {
         dateOfBirth,
         gender: seed.gender,
         bio: seed.bio,
-        cityLabel: seed.cityLabel,
-        country: seed.country,
         coarseLatitude: fsDouble(seed.coarseLatitude),
         coarseLongitude: fsDouble(seed.coarseLongitude),
         interests: seed.interests,
@@ -510,8 +502,6 @@ export async function generateTestCommunity(params: {
             seedIndex: seed.index,
             username: seed.username,
             displayName: seed.displayName,
-            country: seed.country,
-            cityLabel: seed.cityLabel,
             gender: seed.gender,
             age: seed.age,
             category: seed.category,
@@ -763,8 +753,6 @@ export async function runScheduledActivityTick(params: {
             fetcher: params.fetcher,
           });
           const caption = renderTemplate(pickRandom(POST_CAPTION_TEMPLATES), {
-            city: actor.cityLabel,
-            country: actor.country,
             interest: (actor.interests[0] || actor.category || "travel").toLowerCase(),
           });
           const ts = fsTimestamp(nowMs + step);
@@ -772,8 +760,6 @@ export async function runScheduledActivityTick(params: {
             userId: actor.uid,
             authorName: actor.displayName,
             authorPhoto: actor.avatarUrl,
-            authorCountry: actor.country,
-            authorCity: actor.cityLabel,
             caption,
             mediaType: "PHOTO",
             mediaDataUrl: upload.mediaUrl,
@@ -815,7 +801,7 @@ export async function runScheduledActivityTick(params: {
           postsDelta++;
           actor.postsCount++;
           await incrementAccountCounters(params.backend, actor, todayKey, nowMs, { postsCount: actor.postsCount });
-          actionSummary.push(`${actor.displayName} published a feed photo from ${actor.cityLabel}`);
+          actionSummary.push(`${actor.displayName} published a feed photo`);
         } else if (actionType === "STORY") {
           const storyId = randomShortId(`tstory_${actor.uid}`);
           const assetId = `story_${storyId}`;
@@ -831,8 +817,6 @@ export async function runScheduledActivityTick(params: {
             fetcher: params.fetcher,
           });
           const caption = renderTemplate(pickRandom(STORY_CAPTION_TEMPLATES), {
-            city: actor.cityLabel,
-            country: actor.country,
             interest: (actor.interests[0] || actor.category || "travel").toLowerCase(),
           });
           const expiresAtMs = nowMs + STORY_TTL_MS;
@@ -840,7 +824,6 @@ export async function runScheduledActivityTick(params: {
             userId: actor.uid,
             authorName: actor.displayName,
             authorPhoto: actor.avatarUrl,
-            authorCountry: actor.country,
             mediaType: "PHOTO",
             mediaDataUrl: upload.mediaUrl,
             mediaStoragePath: upload.objectKey,
@@ -936,7 +919,6 @@ export async function runScheduledActivityTick(params: {
           const commentText = renderTemplate(
             pickRandom(isReply ? REPLY_TEMPLATES : COMMENT_TEMPLATES),
             {
-              city: str(post.data.authorCity, actor.cityLabel),
               interest: (actor.interests[0] || actor.category || "photography").toLowerCase(),
             }
           );
@@ -1002,8 +984,6 @@ export async function runScheduledActivityTick(params: {
           const existingMatch = await params.backend.getDocument(`matches/${matchId}`);
           const msgText = renderTemplate(pickRandom(DM_MESSAGE_TEMPLATES), {
             recipient: target.displayName.split(" ")[0],
-            senderCity: actor.cityLabel,
-            recipientCity: target.cityLabel,
             sharedInterest: (actor.interests[0] || actor.category || "travel").toLowerCase(),
           });
           const ts = fsTimestamp(nowMs + step);

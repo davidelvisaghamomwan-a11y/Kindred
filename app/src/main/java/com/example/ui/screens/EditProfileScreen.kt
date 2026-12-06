@@ -79,7 +79,6 @@ import com.example.model.PublicProfile
 import com.example.ui.components.ProfileAvatarImage
 import com.example.util.MediaImageHelper
 import com.example.util.PreparedVideoUpload
-import com.example.util.ResolvedDeviceLocation
 import com.example.util.UsernameUtils
 import com.example.util.UsernameValidationResult
 import kotlinx.coroutines.delay
@@ -101,7 +100,6 @@ fun EditProfileScreen(
     myProfile: PublicProfile?,
     defaultDisplayName: String?,
     isBusy: Boolean,
-    latestLocation: ResolvedDeviceLocation? = null,
     videos: List<ProfileVideoItem> = emptyList(),
     uploadProgress: Float? = null,
     onUploadVideo: (caption: String, prepared: PreparedVideoUpload) -> Unit = { _, _ -> },
@@ -111,9 +109,7 @@ fun EditProfileScreen(
     onSaveChanges: (
         bio: String,
         interests: List<String>,
-        profilePhotos: List<String>,
-        cityLabel: String,
-        country: String
+        profilePhotos: List<String>
     ) -> Unit,
     onSaveDetailedChanges: (
         (
@@ -123,9 +119,7 @@ fun EditProfileScreen(
             computedAge: Int?,
             bio: String,
             interests: List<String>,
-            profilePhotos: List<String>,
-            cityLabel: String,
-            country: String
+            profilePhotos: List<String>
         ) -> Unit
     )? = null,
     onSaveDetailedChangesWithResult: (
@@ -137,8 +131,6 @@ fun EditProfileScreen(
             bio: String,
             interests: List<String>,
             profilePhotos: List<String>,
-            cityLabel: String,
-            country: String,
             onComplete: (Boolean, String?) -> Unit
         ) -> Unit
     )? = null,
@@ -441,9 +433,7 @@ fun EditProfileScreen(
                         myProfile?.age?.toInt(),
                         cleanBio,
                         myProfile?.interests ?: emptyList(),
-                        photosToSave,
-                        myProfile?.cityLabel.orEmpty(),
-                        myProfile?.country.orEmpty()
+                        photosToSave
                     ) { success, errMsg ->
                         isSavingProfile = false
                         if (!success) {
@@ -459,18 +449,14 @@ fun EditProfileScreen(
                         myProfile?.age?.toInt(),
                         cleanBio,
                         myProfile?.interests ?: emptyList(),
-                        photosToSave,
-                        myProfile?.cityLabel.orEmpty(),
-                        myProfile?.country.orEmpty()
+                        photosToSave
                     )
                 }
                 else -> {
                     onSaveChanges(
                         cleanBio,
                         myProfile?.interests ?: emptyList(),
-                        photosToSave,
-                        myProfile?.cityLabel.orEmpty(),
-                        myProfile?.country.orEmpty()
+                        photosToSave
                     )
                 }
             }

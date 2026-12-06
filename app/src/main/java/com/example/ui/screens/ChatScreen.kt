@@ -396,7 +396,6 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     val partner = thread.partnerProfile
     val partnerName = partner?.displayName ?: "this user"
-    val partnerFlag = partner?.flagEmoji().orEmpty()
     val matchId = thread.match.id
     val participants = thread.match.participantUids
     val disappearingTtl = thread.match.disappearingTtlSeconds

@@ -169,12 +169,12 @@ import com.example.util.MediaImageHelper
 import com.example.util.PresenceUtils
 import com.example.viewmodel.KindredPushAlert
 import com.example.viewmodel.KindredViewModel
+import com.example.data.KindredD1ApiClient
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
 import android.util.Log
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.awaitClose
@@ -386,15 +386,10 @@ private fun MainKindredApp(
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
-                val databaseId = runCatching { app.getString(R.string.firestore_database_id) }.getOrNull()?.trim().orEmpty()
-                val db = if (databaseId.isNotBlank() && databaseId != "(default)") {
-                    runCatching { FirebaseFirestore.getInstance(databaseId) }.getOrElse { FirebaseFirestore.getInstance() }
-                } else {
-                    FirebaseFirestore.getInstance()
-                }
-                val geoService = GeoHashMatchingService(db = db)
+                val d1Api = KindredD1ApiClient()
+                val geoService = GeoHashMatchingService(d1Api = d1Api)
                 KindredViewModel(
-                    repository = KindredRepository(db = db, geoService = geoService),
+                    repository = KindredRepository(d1Api = d1Api, geoService = geoService),
                     geoService = geoService,
                     currentUserId = user.uid,
                     userEmail = user.email,
@@ -947,25 +942,17 @@ private fun MainKindredApp(
                                             modifier = Modifier.size(44.dp)
                                         )
                                         Text(
-                                            text = "Kindred is temporarily unavailable",
+                                            text = "Daily Cloud Limit Reached",
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
                                             textAlign = TextAlign.Center
                                         )
                                         Text(
-                                            text = "We're having trouble loading your space right now. Please try again in a little while.",
+                                            text = "Firebase Spark tier daily read limits (50,000 reads/day) have been exceeded for today. Cloudflare Worker Feed offload is ready to serve feeds and discovery once activated. Daily limits reset at midnight Pacific Time.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             textAlign = TextAlign.Center
                                         )
-                                        if (isAdminUser) {
-                                            Text(
-                                                text = "Admin diagnostic: ${state.message}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.error,
-                                                textAlign = TextAlign.Center
-                                            )
-                                        }
                                         Button(
                                             onClick = { viewModel.retryDashboardSync() },
                                             colors = ButtonDefaults.buttonColors(containerColor = CoralRose)
@@ -989,23 +976,15 @@ private fun MainKindredApp(
                                     verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     Text(
-                                        text = "Kindred is temporarily unavailable",
+                                        text = "Unable to load Kindred Cloud data",
                                         style = MaterialTheme.typography.titleLarge,
                                         color = MaterialTheme.colorScheme.error
                                     )
                                     Text(
-                                        text = "We couldn't load this content. Please check your connection and try again.",
+                                        text = state.message,
                                         style = MaterialTheme.typography.bodyMedium,
                                         textAlign = TextAlign.Center
                                     )
-                                    if (isAdminUser) {
-                                        Text(
-                                            text = "Admin diagnostic: ${state.message}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.error,
-                                            textAlign = TextAlign.Center
-                                        )
-                                    }
                                     Button(
                                         onClick = { viewModel.retryDashboardSync() },
                                         colors = ButtonDefaults.buttonColors(containerColor = CoralRose)
@@ -1649,9 +1628,6 @@ private fun MainKindredApp(
                                         onDeleteFeedPost = { postId ->
                                             viewModel.deleteFeedPost(postId)
                                         },
-                                        onToggleProfilePostPin = { postId ->
-                                            viewModel.toggleProfilePostPin(postId)
-                                        },
                                         resolveFeedPostVideoFile = { post ->
                                             viewModel.resolveFeedPostVideoFile(context, post)
                                         },
@@ -1704,7 +1680,6 @@ private fun MainKindredApp(
                                         myProfile = data.myProfile,
                                         defaultDisplayName = viewModel.defaultDisplayName,
                                         isBusy = isBusy,
-                                        latestLocation = latestLocation,
                                         videos = myShowcaseVideos,
                                         uploadProgress = uploadProgress,
                                         onUploadVideo = { caption, prepared ->
@@ -1717,23 +1692,19 @@ private fun MainKindredApp(
                                             viewModel.deleteProfileVideo(viewModel.currentUserId, videoId)
                                         },
                                         onBack = { navController.popBackStack() },
-                                        onSaveChanges = { bio, interests, photos, city, country ->
+                                        onSaveChanges = { bio, interests, photos ->
                                             viewModel.updateProfileContent(
                                                 bio = bio,
                                                 interests = interests,
                                                 profilePhotos = photos,
-                                                cityLabel = city,
-                                                country = country,
                                                 onComplete = { navController.popBackStack() }
                                             )
                                         },
-                                        onSaveDetailedChanges = { name, gender, dob, age, bio, interests, photos, city, country ->
+                                        onSaveDetailedChanges = { name, gender, dob, age, bio, interests, photos ->
                                             viewModel.updateProfileContent(
                                                 bio = bio,
                                                 interests = interests,
                                                 profilePhotos = photos,
-                                                cityLabel = city,
-                                                country = country,
                                                 displayName = name,
                                                 gender = gender,
                                                 dateOfBirth = dob,
@@ -1741,13 +1712,11 @@ private fun MainKindredApp(
                                                 onComplete = { navController.popBackStack() }
                                             )
                                         },
-                                        onSaveDetailedChangesWithResult = { name, gender, dob, age, bio, interests, photos, city, country, onDone ->
+                                        onSaveDetailedChangesWithResult = { name, gender, dob, age, bio, interests, photos, onDone ->
                                             viewModel.updateProfileContent(
                                                 bio = bio,
                                                 interests = interests,
                                                 profilePhotos = photos,
-                                                cityLabel = city,
-                                                country = country,
                                                 displayName = name,
                                                 gender = gender,
                                                 dateOfBirth = dob,
@@ -1769,8 +1738,6 @@ private fun MainKindredApp(
                                                 gender = gender,
                                                 profilePhotos = photos,
                                                 interests = data.myProfile?.interests ?: emptyList(),
-                                                cityLabel = data.myProfile?.cityLabel,
-                                                country = data.myProfile?.country,
                                                 clearProfilePhoto = clearPhoto,
                                                 onComplete = { navController.popBackStack() },
                                                 onCompleteResult = onDone
@@ -2076,9 +2043,6 @@ private fun MainKindredApp(
                                         },
                                         onDeleteFeedPost = { postId ->
                                             viewModel.deleteFeedPost(postId)
-                                        },
-                                        onToggleProfilePostPin = { postId ->
-                                            viewModel.toggleProfilePostPin(postId)
                                         },
                                         resolveFeedPostVideoFile = { post ->
                                             viewModel.resolveFeedPostVideoFile(context, post)
@@ -2672,6 +2636,7 @@ private fun MainKindredApp(
     }
 
     availableAppUpdate?.let { release ->
+        val updateUrl = release.apkDownloadUrl ?: release.releasePageUrl
         androidx.compose.material3.AlertDialog(
             onDismissRequest = {
                 AppUpdateChecker.dismissTag(context, release.tagName)
@@ -2699,23 +2664,8 @@ private fun MainKindredApp(
                 androidx.compose.material3.Button(
                     onClick = {
                         KindredNotificationHelper.cancelAppUpdateNotification(context)
-                        val downloadId = release.apkDownloadUrl?.let { downloadUrl ->
-                            AppUpdateChecker.downloadUpdate(context, downloadUrl, release.title)
-                        }
-                        if (downloadId != null) {
-                            android.widget.Toast.makeText(
-                                context,
-                                "Kindred update is downloading. Open the download notification to install it.",
-                                android.widget.Toast.LENGTH_LONG
-                            ).show()
-                            availableAppUpdate = null
-                        } else {
-                            android.widget.Toast.makeText(
-                                context,
-                                "The update APK could not be downloaded. Please try again later.",
-                                android.widget.Toast.LENGTH_LONG
-                            ).show()
-                        }
+                        AppUpdateChecker.openExternalUpdateUrl(context, updateUrl)
+                        availableAppUpdate = null
                     },
                     modifier = Modifier.testTag("download_update_button")
                 ) {

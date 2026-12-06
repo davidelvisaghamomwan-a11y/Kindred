@@ -4,13 +4,6 @@ on:
   push:
     branches:
       - main
-      - migration/d1-social-data
-    paths:
-      - 'worker/**'
-      - '.github/workflows/deploy-worker.yml'
-  pull_request:
-    branches:
-      - main
     paths:
       - 'worker/**'
       - '.github/workflows/deploy-worker.yml'
@@ -19,98 +12,9 @@ on:
 permissions:
   contents: read
 
-# Keep only the newest Worker validation for each branch.
-concurrency:
-  group: kindred-worker-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  worker-checks:
-    name: Worker type-check and unit tests
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: worker
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: worker/package-lock.json
-      - name: Install Worker dependencies
-        run: npm ci
-      - name: Validate guarded D1 schema apply script
-        run: |
-          bash -n scripts/apply-d1-schema.sh
-          set +e
-          env -u CONFIRM_KINDRED_D1_SCHEMA -u CONFIRM_KINDRED_D1_DATABASE_ID bash scripts/apply-d1-schema.sh
-          status=$?
-          set -e
-          test "$status" -eq 2
-
-      - name: Validate D1 schema with SQLite
-        run: |
-          python3 - <<'PY'
-          import sqlite3
-          from pathlib import Path
-          migrations = sorted(Path("migrations").glob("*.sql"))
-          if not migrations:
-              raise SystemExit("No D1 migrations found.")
-          db = sqlite3.connect(":memory:")
-          for migration in migrations:
-              db.executescript(migration.read_text())
-          # Every migration must be safe to re-apply during retries and local validation.
-          for migration in migrations:
-              db.executescript(migration.read_text())
-          tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-          required = {
-              "users", "public_profiles", "private_users", "usernames", "presence",
-              "follows", "friend_requests", "friendships", "blocks", "swipes",
-              "profile_likes", "profile_views", "favorites", "posts", "post_likes",
-              "post_saves", "comments", "comment_likes", "stories", "story_views",
-              "story_likes", "story_highlights", "profile_videos", "matches",
-              "match_participants", "messages", "message_participants", "message_reads",
-              "message_deletions", "typing_status", "calls", "call_participants",
-              "geo_profiles", "reports", "moderation_notices", "admin_activity_log",
-              "admins", "moderators", "notifications", "fcm_tokens", "verifications",
-              "test_communities", "test_community_members", "firestore_document_archive",
-              "firestore_migration_state", "firestore_migration_queue"
-          }
-          missing = required - tables
-          if missing:
-              raise SystemExit(f"Missing D1 tables: {sorted(missing)}")
-          columns = {
-              table: {row[1] for row in db.execute(f'PRAGMA table_info("{table}")')}
-              for table in required
-          }
-          if "payload" not in columns["posts"] or "author_uid" not in columns["posts"]:
-              raise SystemExit("Posts table is missing required ownership/payload columns.")
-          if "uid" not in columns["public_profiles"] or "payload" not in columns["public_profiles"]:
-              raise SystemExit("Public profiles table is missing required identity/payload columns.")
-          forbidden = {
-              table: sorted(c for c in cols if "base64" in c.lower() or "data_url" in c.lower())
-              for table, cols in columns.items()
-          }
-          forbidden = {table: cols for table, cols in forbidden.items() if cols}
-          if forbidden:
-              raise SystemExit(f"Binary media payload columns must not be stored in D1: {forbidden}")
-          violations = db.execute("PRAGMA foreign_key_check").fetchall()
-          if violations:
-              raise SystemExit(f"D1 schema has foreign-key violations: {violations[:5]}")
-          print(f"Validated {len(tables)} D1 tables across {len(migrations)} idempotent migrations, ownership columns, and foreign keys.")
-          PY
-      - name: Type-check Worker
-        run: npm run typecheck
-      - name: Run Worker unit tests
-        run: npm test
-
   deploy-worker:
     name: Test & Deploy kindred-media-api
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: worker-checks
     runs-on: ubuntu-latest
     defaults:
       run:

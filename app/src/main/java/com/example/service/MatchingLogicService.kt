@@ -1,37 +1,27 @@
 package com.example.service
 
 import android.content.Context
-import com.example.R
+import com.example.data.KindredD1ApiClient
 import com.example.data.OperationType
-import com.example.data.handleFirestoreError
-import com.example.data.toObjectSafe
-import com.example.data.toObjectsSafe
-import com.example.model.BlockRecord
+import com.example.data.handleD1Error
 import com.example.model.DiscoveryCandidate
 import com.example.model.MatchingCriteria
 import com.example.model.PrivateUser
 import com.example.model.PublicProfile
-import com.example.model.SwipeRecord
 import com.example.util.GeoHashUtils
 import com.example.util.LocationAndGeoHelper
 import com.example.util.ResolvedDeviceLocation
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.DocumentSnapshot
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.FirebaseFirestoreException
-import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.isActive
 import kotlin.math.roundToInt
 
 data class UserLocationAndPreferences(
@@ -54,130 +44,55 @@ data class MatchedFeedResult(
 )
 
 /**
- * Firestore-backed matching logic service that loads the authenticated user's stored location
- * and dating preferences (/users/{uid} and /publicProfiles/{uid}), excludes swiped/blocked users,
- * queries discoverable candidates (/geoCells/{cellId}/profiles + /publicProfiles), and ranks
- * the resulting feed by geodesic distance, preference alignment, shared interests, and trust.
+ * Cloudflare D1-backed matching logic service that loads the authenticated user's stored location
+ * and preferences (`/api/v1/profile/me`), excludes swiped/blocked users (`/api/v1/discovery` + `/api/v1/blocks`),
+ * and ranks candidates by geodesic distance, shared interests, and GeoHash proximity.
  */
 class MatchingLogicService(
-    private val db: FirebaseFirestore,
-    private val geoService: GeoHashMatchingService = GeoHashMatchingService(db),
+    private val d1Api: KindredD1ApiClient = KindredD1ApiClient(),
+    private val geoService: GeoHashMatchingService = GeoHashMatchingService(d1Api),
     private val auth: FirebaseAuth = Firebase.auth
 ) {
-    constructor(context: Context) : this(
-        db = runCatching {
-            val dbId = context.applicationContext.getString(R.string.firestore_database_id).trim()
-            if (dbId.isNotBlank() && dbId != "(default)") {
-                FirebaseFirestore.getInstance(dbId)
-            } else {
-                FirebaseFirestore.getInstance()
-            }
-        }.getOrElse { FirebaseFirestore.getInstance() }
-    )
+    constructor(@Suppress("UNUSED_PARAMETER") context: Context) : this()
 
     private fun requireUserId(): String {
         return auth.currentUser?.uid
-            ?: throw IllegalStateException("User must be signed in with Google before running matching.")
+            ?: throw IllegalStateException("User must be signed in before running matching.")
     }
 
-    private fun handleStreamError(
-        error: Throwable,
-        op: OperationType,
-        path: String,
-        expectedUid: String
-    ): Nothing {
-        val firestoreError = generateSequence(error) { it.cause }
-            .filterIsInstance<FirebaseFirestoreException>()
-            .firstOrNull()
-        if (firestoreError == null && error is CancellationException) throw error
-        val exceptionToLog = firestoreError ?: (error as? Exception)
-        if (exceptionToLog != null && auth.currentUser?.uid == expectedUid) {
-            handleFirestoreError(exceptionToLog, op, path)
+    fun observeUserLocationAndPreferences(userId: String): Flow<UserLocationAndPreferences> = flow {
+        if (userId.isBlank()) {
+            emit(resolveUserPreferences(userId = "", privateUser = null, myProfile = null))
+            return@flow
         }
-        throw error
-    }
-
-    /**
-     * Observes the signed-in user's stored location and matching preferences from Firestore
-     * (/users/{userId} + /publicProfiles/{userId}).
-     */
-    fun observeUserLocationAndPreferences(userId: String): Flow<UserLocationAndPreferences> {
-        val privateFlow = flow {
-            val path = "users/$userId"
-            emitAll(
-                db.collection("users").document(userId)
-                    .snapshots()
-                    .map { snap ->
-                        snap.toObjectSafe<PrivateUser>()
-                    }
-                    .catch { handleStreamError(it, OperationType.GET, path, userId) }
-            )
-        }
-
-        val publicFlow = flow {
-            val path = "publicProfiles/$userId"
-            emitAll(
-                db.collection("publicProfiles").document(userId)
-                    .snapshots()
-                    .map { snap ->
-                        snap.toObjectSafe<PublicProfile>()
-                    }
-                    .catch { handleStreamError(it, OperationType.GET, path, userId) }
-            )
-        }
-
-        return combine(privateFlow, publicFlow) { priv, pub ->
-            resolveUserPreferences(userId = userId, privateUser = priv, myProfile = pub, liveLocation = null)
+        while (currentCoroutineContext().isActive) {
+            if (auth.currentUser == null) break
+            val res = d1Api.getMyProfileAndPreferences()
+            val (pub, priv) = res.getOrElse { err ->
+                if (err is CancellationException) throw err
+                handleD1Error(err, OperationType.GET, "/api/v1/profile/me")
+                throw err
+            }
+            emit(resolveUserPreferences(userId = userId, privateUser = priv, myProfile = pub, liveLocation = null))
+            delay(PREFS_POLL_INTERVAL_MS)
         }
     }
 
-    /**
-     * One-shot Firestore fetch that retrieves the current user's location and preferences,
-     * queries nearby discoverable users from GeoHash cells and /publicProfiles, removes swiped
-     * and blocked profiles, and returns a ranked list of [DiscoveryCandidate] items for the feed.
-     */
     suspend fun fetchFilteredMatches(
         liveLocationOverride: ResolvedDeviceLocation? = null,
         extraProfiles: List<PublicProfile> = emptyList()
     ): Result<MatchedFeedResult> {
-        var activePath = "users"
         return try {
             val uid = requireUserId()
-
-            val (privateSnap, myPublicSnap, swipesSnap, iBlockedSnap, blockedMeSnap, publicSnap) = coroutineScope {
-                val privDeferred = async {
-                    db.collection("users").document(uid).get().await()
-                }
-                val pubDeferred = async {
-                    db.collection("publicProfiles").document(uid).get().await()
-                }
-                val swipesDeferred = async {
-                    db.collection("swipes").whereEqualTo("fromUserId", uid).get().await()
-                }
-                val iBlockedDeferred = async {
-                    db.collection("blocks").whereEqualTo("blockerUid", uid).get().await()
-                }
-                val blockedMeDeferred = async {
-                    db.collection("blocks").whereEqualTo("blockedUid", uid).get().await()
-                }
-                val discoverableDeferred = async {
-                    db.collection("publicProfiles").whereEqualTo("discoverable", true).get().await()
-                }
-                LoadedFirestoreMatchingInputs(
-                    privateSnap = privDeferred.await(),
-                    myPublicSnap = pubDeferred.await(),
-                    swipesSnap = swipesDeferred.await(),
-                    iBlockedSnap = iBlockedDeferred.await(),
-                    blockedMeSnap = blockedMeDeferred.await(),
-                    discoverableSnap = discoverableDeferred.await()
-                )
+            val (profilePair, discoveryPair, blocksList) = coroutineScope {
+                val meDeferred = async { d1Api.getMyProfileAndPreferences().getOrThrow() }
+                val discDeferred = async { d1Api.getDiscovery(limit = 100, geohashCell = null).getOrThrow() }
+                val blocksDeferred = async { d1Api.getBlocks().getOrDefault(emptyList()) }
+                Triple(meDeferred.await(), discDeferred.await(), blocksDeferred.await())
             }
 
-            activePath = "users/$uid"
-            val privateUser = privateSnap.toObjectSafe<PrivateUser>()
-
-            val myProfile = myPublicSnap.toObjectSafe<PublicProfile>()
-
+            val myProfile = profilePair.first
+            val privateUser = profilePair.second
             val prefs = resolveUserPreferences(
                 userId = uid,
                 privateUser = privateUser,
@@ -185,20 +100,15 @@ class MatchingLogicService(
                 liveLocation = liveLocationOverride
             )
 
-            val swipedIds = swipesSnap.toObjectsSafe<SwipeRecord>().map { it.toUserId }.toSet()
-
-            val blockedByMe = iBlockedSnap.toObjectsSafe<BlockRecord>().map { it.blockedUid }
-            val blockedMe = blockedMeSnap.toObjectsSafe<BlockRecord>().map { it.blockerUid }
-            val blockedIds = (blockedByMe + blockedMe).toSet()
-
-            val allDiscoverable = publicSnap.toObjectsSafe<PublicProfile>()
+            val swipedIds = discoveryPair.second.map { it.toUserId }.toSet()
+            val blockedIds = blocksList.flatMap { listOf(it.blockedUid, it.blockerUid) }.toSet()
+            val allDiscoverable = discoveryPair.first
 
             val geoProfiles: List<PublicProfile>
             val queriedCells: List<String>
             val centerGeoHash: String
 
             if (prefs.effectiveLatitude != null && prefs.effectiveLongitude != null) {
-                activePath = "geoCells"
                 val proximityResult = geoService.findNearbyMatches(
                     latitude = prefs.effectiveLatitude,
                     longitude = prefs.effectiveLongitude,
@@ -252,29 +162,19 @@ class MatchingLogicService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.LIST, activePath)
+            handleD1Error(e, OperationType.LIST, "/api/v1/discovery")
             Result.failure(e)
         }
     }
 
-    /**
-     * Filters and ranks [rawProfiles] against the user's Firestore location & dating preferences.
-     */
     fun filterAndRankCandidates(
         rawProfiles: List<PublicProfile>,
         criteria: MatchingCriteria
     ): List<DiscoveryCandidate> = Companion.filterAndRankCandidates(rawProfiles, criteria)
 
-    private data class LoadedFirestoreMatchingInputs(
-        val privateSnap: DocumentSnapshot,
-        val myPublicSnap: DocumentSnapshot,
-        val swipesSnap: com.google.firebase.firestore.QuerySnapshot,
-        val iBlockedSnap: com.google.firebase.firestore.QuerySnapshot,
-        val blockedMeSnap: com.google.firebase.firestore.QuerySnapshot,
-        val discoverableSnap: com.google.firebase.firestore.QuerySnapshot
-    )
-
     companion object {
+        private const val PREFS_POLL_INTERVAL_MS = 30_000L
+
         fun resolveUserPreferences(
             userId: String,
             privateUser: PrivateUser?,

@@ -22,21 +22,15 @@ object ProfileCompletionUtils {
         val missing = mutableListOf<String>()
 
         if (profile.displayName.trim().length >= 2 && profile.age in 18..99 && profile.gender.isNotBlank()) {
-            score += 20
+            score += 25
         } else {
             missing += "Complete basic info"
         }
 
         if (profile.bio.trim().length >= 20) {
-            score += 15
+            score += 20
         } else {
             missing += "Write a bio (20+ chars)"
-        }
-
-        if (profile.cityLabel.trim().isNotBlank() && profile.country.trim().isNotBlank()) {
-            score += 15
-        } else {
-            missing += "Set city and country"
         }
 
         val interestCount = profile.interests.size
@@ -51,7 +45,7 @@ object ProfileCompletionUtils {
 
         val photoCount = profile.activeProfilePhotos().size
         if (photoCount >= 1) {
-            score += 25
+            score += 30
         } else {
             missing += "Upload a profile picture"
         }
@@ -91,15 +85,10 @@ object ProfileCompletionUtils {
         isFriend: Boolean = false,
         isMatch: Boolean = false
     ): Boolean {
-        if (authorProfile == null) return false
+        if (authorProfile == null) return true
         val isOwner = viewerId.isNotBlank() && authorProfile.userId == viewerId
         if (authorProfile.suspended && !isOwner) return false
-        // Private accounts require an approved follow; friendship or matching is not enough.
-        if (authorProfile.isPrivateAccount()) return isOwner || isFollowing
-        // A private account is follower-only even if the viewer is a friend/match.
-        val visibility = if (authorProfile.isPrivateAccount()) {
-            com.example.model.VisibilityLevel.FOLLOWERS_ONLY
-        } else if (postMediaType.equals("VIDEO", ignoreCase = true)) {
+        val visibility = if (postMediaType.equals("VIDEO", ignoreCase = true)) {
             authorProfile.videosVisibility
         } else {
             authorProfile.photosVisibility
@@ -120,16 +109,11 @@ object ProfileCompletionUtils {
         isFriend: Boolean = false,
         isMatch: Boolean = false
     ): Boolean {
-        if (authorProfile == null) return false
+        if (authorProfile == null) return true
         val isOwner = viewerId.isNotBlank() && authorProfile.userId == viewerId
         if (authorProfile.suspended && !isOwner) return false
-        if (authorProfile.isPrivateAccount()) return isOwner || isFollowing
         return canViewerSeeSection(
-            visibility = if (authorProfile.isPrivateAccount()) {
-                com.example.model.VisibilityLevel.FOLLOWERS_ONLY
-            } else {
-                authorProfile.videosVisibility
-            },
+            visibility = authorProfile.videosVisibility,
             isOwner = isOwner,
             isFollowing = isFollowing,
             isFriend = isFriend,
@@ -147,7 +131,6 @@ object ProfileCompletionUtils {
         if (authorProfile == null) return true
         val isOwner = viewerId.isNotBlank() && authorProfile.userId == viewerId
         if (authorProfile.suspended && !isOwner) return false
-        if (authorProfile.isPrivateAccount()) return isOwner || isFollowing
         val restrictive = if (authorProfile.isPrivateAccount()) {
             com.example.model.VisibilityLevel.FOLLOWERS_ONLY
         } else {

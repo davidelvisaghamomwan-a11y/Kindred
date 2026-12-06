@@ -7,11 +7,10 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.core.content.ContextCompat
 import coil.Coil
 import coil.ImageLoaderFactory
-import com.example.data.toObjectSafe
+import com.example.data.D1ApiException
 import com.example.security.configureAppCheck
-import com.google.firebase.firestore.DocumentSnapshot
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -63,9 +62,11 @@ class StartupCrashDiagnosticTest {
     }
 
     @Test
-    fun toObjectSafe_handlesNonExistentDocumentWithoutThrowing() {
-        val nullDoc: DocumentSnapshot? = null
-        assertNull(nullDoc?.toObjectSafe<com.example.model.PublicProfile>())
+    fun d1ApiException_preservesHttpStatusAndCode() {
+        val err = D1ApiException(503, "D1_UNAVAILABLE", "Database unavailable")
+        assertEquals(503, err.httpStatus)
+        assertEquals("D1_UNAVAILABLE", err.errorCode)
+        assertEquals("Database unavailable", err.message)
     }
 }
 

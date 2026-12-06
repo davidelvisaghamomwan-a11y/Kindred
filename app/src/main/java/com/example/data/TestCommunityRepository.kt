@@ -195,8 +195,6 @@ class TestCommunityRepository(
                         seedIndex = obj.optInt("seedIndex", i + 1),
                         username = obj.optString("username"),
                         displayName = obj.optString("displayName"),
-                        country = obj.optString("country"),
-                        cityLabel = obj.optString("cityLabel"),
                         gender = obj.optString("gender", "Woman"),
                         age = obj.optInt("age", 25),
                         avatarUrl = obj.optString("avatarUrl"),

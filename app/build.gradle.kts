@@ -16,12 +16,11 @@ android {
     applicationId = "com.aistudio.kindred.vkqmrx"
     minSdk = 24
     targetSdk = 36
-    val ciBuild = project.findProperty("KINDRED_BUILD_NUMBER")?.toString()?.toIntOrNull() ?: 1
-    // Each CI release receives a strictly increasing Android package version.
-    versionCode = ciBuild
+    versionCode = 1
     versionName = "1.0"
 
     val ciRepo = (project.findProperty("KINDRED_GITHUB_REPO")?.toString() ?: "").replace("\"", "")
+    val ciBuild = project.findProperty("KINDRED_BUILD_NUMBER")?.toString()?.toIntOrNull() ?: 1
     val aiStudioUrl = (project.findProperty("KINDRED_AISTUDIO_URL")?.toString() ?: "").replace("\"", "")
     val mediaApiBaseUrl = (project.findProperty("KINDRED_MEDIA_API_BASE_URL")?.toString() ?: "")
       .replace("\"", "")
@@ -148,7 +147,7 @@ dependencies {
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   implementation(libs.play.services.location)
-  implementation(libs.play.billing.ktx)
+  // implementation(libs.play.billing.ktx)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

@@ -98,7 +98,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.FeedComment
@@ -112,6 +111,7 @@ import com.example.model.UserPresence
 import com.example.model.VideoPost
 import com.example.model.VisibilityLevel
 import com.example.ui.components.HighlightViewerDialog
+import com.example.ui.components.PartnerPhotoGalleryDialog
 import com.example.ui.components.ProfileAvatarImage
 import com.example.ui.components.ProfilePostStreamDialog
 import com.example.ui.components.ReportUserDialog
@@ -119,7 +119,6 @@ import com.example.ui.components.ShowcaseVideoPlayerDialog
 import com.example.ui.components.VerifiedBadgeIcon
 import com.example.ui.components.WarmProfileGridThumbnailsEffect
 import com.example.ui.theme.CoralRose
-import com.example.util.CountryFlagHelper
 import com.example.util.PresenceUtils
 import com.example.util.ProfileCompletionUtils
 import com.example.util.MediaImageHelper
@@ -181,19 +180,16 @@ fun UserProfileDetailScreen(
     onDeleteFeedPostComment: (postId: String, commentId: String) -> Unit = { _, _ -> },
     onToggleCommentLike: (postId: String, commentId: String, currentlyLiked: Boolean) -> Unit = { _, _, _ -> },
     onDeleteFeedPost: (postId: String) -> Unit = {},
-    onToggleProfilePostPin: (postId: String) -> Unit = {},
     resolveFeedPostVideoFile: suspend (FeedPost) -> Result<File> = { Result.failure(IllegalStateException("Unavailable")) },
     onStatusMessage: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val isOwner = profile.userId == currentUserId
     val isPrivateAccount = profile.isPrivateAccount()
-    // Private accounts require an approved follow. Friendship alone never unlocks private media.
-    val isPrivateLocked = !isOwner && isPrivateAccount && !isFollowing
-    val friendAccess = isFriend && !isPrivateAccount
-    val canSeePhotos = ProfileCompletionUtils.canViewerSeeSection(profile.photosVisibility, isOwner, isFollowing, isFriend = friendAccess)
-    val canSeeVideos = ProfileCompletionUtils.canViewerSeeSection(profile.videosVisibility, isOwner, isFollowing, isFriend = friendAccess)
-    val canSeeInfo = ProfileCompletionUtils.canViewerSeeSection(profile.infoVisibility, isOwner, isFollowing, isFriend = friendAccess)
+    val isPrivateLocked = !isOwner && isPrivateAccount && !isFollowing && !isFriend
+    val canSeePhotos = ProfileCompletionUtils.canViewerSeeSection(profile.photosVisibility, isOwner, isFollowing, isFriend = isFriend)
+    val canSeeVideos = ProfileCompletionUtils.canViewerSeeSection(profile.videosVisibility, isOwner, isFollowing, isFriend = isFriend)
+    val canSeeInfo = ProfileCompletionUtils.canViewerSeeSection(profile.infoVisibility, isOwner, isFollowing, isFriend = isFriend)
 
     val cleanHandle = remember(profile.username, profile.displayName) {
         val explicit = profile.username.trim()
@@ -214,7 +210,14 @@ fun UserProfileDetailScreen(
     val visibleVideos = remember(videos, canSeeVideos) {
         if (canSeeVideos) videos else emptyList()
     }
-    val flag = profile.flagEmoji()
+    val galleryPhotos = remember(photos, userPosts, canSeePhotos) {
+        if (canSeePhotos) {
+            (photos + userPosts.flatMap { it.allPhotoUrls() }).distinct()
+        } else {
+            emptyList()
+        }
+    }
+
     val presenceDisplay = remember(presence, profile.hideOnlineStatus) {
         if (profile.hideOnlineStatus || presence?.hideOnlineStatus == true) null
         else PresenceUtils.resolvePresenceDisplay(presence)
@@ -222,14 +225,14 @@ fun UserProfileDetailScreen(
 
     val profileListState = rememberLazyListState()
     var selectedTabIndex by remember(profile.userId) { mutableIntStateOf(0) }
-    var showProfilePhoto by remember(profile.userId) { mutableStateOf(false) }
+    var galleryInitialIndex by remember(profile.userId) { mutableStateOf<Int?>(null) }
     var selectedFeedPost by remember(profile.userId) { mutableStateOf<FeedPost?>(null) }
     var selectedShowcaseVideo by remember(profile.userId) { mutableStateOf<ProfileVideoItem?>(null) }
 
     LaunchedEffect(profile.userId) {
         profileListState.scrollToItem(0)
         selectedTabIndex = 0
-        showProfilePhoto = false
+        galleryInitialIndex = null
         selectedFeedPost = null
         selectedShowcaseVideo = null
     }
@@ -250,7 +253,7 @@ fun UserProfileDetailScreen(
 
     LaunchedEffect(canSeePhotos, canSeeVideos, isPrivateLocked) {
         if (!canSeePhotos) {
-            showProfilePhoto = false
+            galleryInitialIndex = null
             if (selectedFeedPost?.mediaType != "VIDEO") {
                 selectedFeedPost = null
             }
@@ -287,13 +290,7 @@ fun UserProfileDetailScreen(
     }
 
     // Grid items for Tab 0 matching ProfileScreen: newest-first combined Posts & showcase videos.
-    val pinnedPostIds = remember(profile.pinnedPostIds) { profile.pinnedPostIds.distinct().take(3) }
-    fun pinSortIndex(entry: ProfileGridEntry): Int {
-        if (entry !is ProfileGridEntry.PostEntry) return Int.MAX_VALUE
-        val id = entry.post.id.ifBlank { entry.post.postId }
-        return pinnedPostIds.indexOf(id).takeIf { it >= 0 } ?: Int.MAX_VALUE
-    }
-    val gridItems = remember(userPosts, visibleVideos, canSeePhotos, canSeeVideos, pinnedPostIds) {
+    val gridItems = remember(userPosts, visibleVideos, canSeePhotos, canSeeVideos) {
         buildList {
             if (canSeePhotos) {
                 addAll(
@@ -307,11 +304,11 @@ fun UserProfileDetailScreen(
             }
         }
             .distinctBy { it.key }
-            .sortedWith(compareBy<ProfileGridEntry> { pinSortIndex(it) }.thenByDescending { it.sortTimestamp })
+            .sortedByDescending { it.sortTimestamp }
     }
 
     // Grid items for Tab 1 (Reels) sorted newest-first like ProfileScreen.
-    val reelItems = remember(userPosts, userReels, visibleVideos, canSeeVideos, pinnedPostIds) {
+    val reelItems = remember(userPosts, userReels, visibleVideos, canSeeVideos) {
         if (!canSeeVideos) {
             emptyList()
         } else {
@@ -319,12 +316,12 @@ fun UserProfileDetailScreen(
                 visibleVideos.map { ProfileGridEntry.ShowcaseVideoEntry(it) } +
                 userReels.map { ProfileGridEntry.ReelEntry(it) })
                 .distinctBy { it.key }
-                .sortedWith(compareBy<ProfileGridEntry> { pinSortIndex(it) }.thenByDescending { it.sortTimestamp })
+                .sortedByDescending { it.sortTimestamp }
         }
     }
 
     // Grid items for Tab 2 (Photo posts) sorted newest-first.
-    val taggedPhotoItems = remember(userPosts, canSeePhotos, pinnedPostIds) {
+    val taggedPhotoItems = remember(userPosts, canSeePhotos) {
         if (!canSeePhotos) {
             emptyList()
         } else {
@@ -332,7 +329,7 @@ fun UserProfileDetailScreen(
                 .filter { it.mediaType != "VIDEO" }
                 .map { ProfileGridEntry.PostEntry(it) }
                 .distinctBy { it.key }
-                .sortedWith(compareBy<ProfileGridEntry> { pinSortIndex(it) }.thenByDescending { it.sortTimestamp })
+                .sortedByDescending { it.sortTimestamp }
         }
     }
 
@@ -515,9 +512,9 @@ fun UserProfileDetailScreen(
                                 )
                                 .padding(4.dp)
                                 .clip(CircleShape)
-                                .clickable(enabled = !isPrivateLocked && !profile.activeProfilePhotoUrl().isNullOrBlank()) {
-                                    if (!isPrivateLocked && !profile.activeProfilePhotoUrl().isNullOrBlank()) {
-                                        showProfilePhoto = true
+                                .clickable(enabled = !isPrivateLocked) {
+                                    if (!isPrivateLocked && (photos.isNotEmpty() || visibleVideos.isNotEmpty())) {
+                                        galleryInitialIndex = 0
                                     }
                                 }
                                 .testTag("user_detail_avatar_story_ring")
@@ -579,20 +576,6 @@ fun UserProfileDetailScreen(
                             TestBadgePill(
                                 isTestAccount = profile.isTestAccount,
                                 isModerator = isModerator
-                            )
-                        }
-
-                        // Location subtitle from profile metadata
-                        val profileLocation = if (profile.cityLabel.isBlank() && profile.country.isBlank()) {
-                            ""
-                        } else {
-                            profile.formattedLocation()
-                        }
-                        if (canSeeInfo && profileLocation.isNotBlank()) {
-                            Text(
-                                text = profileLocation,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
 
@@ -943,12 +926,6 @@ fun UserProfileDetailScreen(
                                             is ProfileGridEntry.SavedReelEntry -> onOpenReelInVideoFeed(item.reel.id)
                                         }
                                     },
-                                    isPinned = item is ProfileGridEntry.PostEntry && (item.post.id.ifBlank { item.post.postId }) in pinnedPostIds,
-                                    onLongClick = {
-                                        if (isOwner && item is ProfileGridEntry.PostEntry) {
-                                            onToggleProfilePostPin(item.post.id.ifBlank { item.post.postId })
-                                        }
-                                    },
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("user_detail_grid_item_${item.key}")
@@ -1099,11 +1076,6 @@ fun UserProfileDetailScreen(
                     label = "Date joined",
                     value = joinedLabel,
                     icon = Icons.Filled.Info
-                )
-                AboutAccountDetailRow(
-                    label = "Account based in",
-                    value = profile.country.ifBlank { profile.cityLabel.ifBlank { "United States" } },
-                    icon = Icons.Filled.AccountBox
                 )
                 AboutAccountDetailRow(
                     label = "Former usernames",
@@ -1259,30 +1231,17 @@ fun UserProfileDetailScreen(
         )
     }
 
-    // The avatar opens only the current profile picture, never the album or post gallery.
-    if (showProfilePhoto && !isPrivateLocked && !profile.activeProfilePhotoUrl().isNullOrBlank()) {
-        Dialog(
-            onDismissRequest = { showProfilePhoto = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-                    .clickable { showProfilePhoto = false }
-                    .testTag("user_detail_profile_photo_preview"),
-                contentAlignment = Alignment.Center
-            ) {
-                ProfileAvatarImage(
-                    photoDataUrl = profile.activeProfilePhotoUrl(),
-                    displayName = profile.displayName,
-                    seed = profile.avatarSeed,
-                    modifier = Modifier.fillMaxSize(),
-                    shape = RoundedCornerShape(0.dp),
-                    initialsFontSizeSp = 64
-                )
-            }
-        }
+    // Photo Gallery Dialog when tapping the user's profile avatar
+    val startGalleryIdx = galleryInitialIndex
+    if (startGalleryIdx != null && (galleryPhotos.isNotEmpty() || visibleVideos.isNotEmpty())) {
+        PartnerPhotoGalleryDialog(
+            photos = galleryPhotos,
+            initialIndex = startGalleryIdx.coerceIn(0, (galleryPhotos.size + visibleVideos.size - 1).coerceAtLeast(0)),
+            partnerName = profile.displayName,
+            videos = visibleVideos,
+            resolveVideoFile = resolveVideoFile,
+            onDismiss = { galleryInitialIndex = null }
+        )
     }
 
     // Report User Dialog
