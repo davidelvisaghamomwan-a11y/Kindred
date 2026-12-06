@@ -1567,56 +1567,19 @@ test("Profile verification enforces owner-only records, zero-trust Blue Tick act
     })
   );
 
-  // Owner cannot mark verificationStatus = 'VERIFIED' until phone + selfie + ACTIVE payment are all true
+  // Owners may submit evidence but cannot approve their own verification.
   await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("verifications")
-      .doc("current")
-      .set({
-        userId: ALICE_UID,
-        phoneVerified: true,
-        selfieCaptured: false,
-        paymentStatus: "NONE",
-        verificationStatus: "VERIFIED",
-        updatedAt: pastDate(800),
-      })
+    aliceDb.collection("users").doc(ALICE_UID).collection("verifications").doc("current").set({
+      userId: ALICE_UID,
+      phoneVerified: true,
+      selfieCaptured: false,
+      verificationStatus: "VERIFIED",
+      updatedAt: pastDate(800),
+    })
   );
 
-  // Step 1 & 2: Owner saves verified phone + live selfie with IN_PROGRESS status
-  await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("verifications")
-      .doc("current")
-      .set({
-        userId: ALICE_UID,
-        phoneNumberMasked: "+1 ••••• 0199",
-        phoneVerified: true,
-        phoneVerifiedAt: pastDate(700),
-        selfieDataUrl: "https://example.com/selfie.jpg",
-        selfieStoragePath: `users/${ALICE_UID}/verification/selfie_1.jpg`,
-        selfieCaptured: true,
-        selfieCapturedAt: pastDate(650),
-        paymentStatus: "NONE",
-        verificationStatus: "IN_PROGRESS",
-        updatedAt: pastDate(600),
-      })
-  );
-
-  // Bob cannot read or overwrite Alice's private verification record
-  await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).collection("verifications").doc("current").get()
-  );
-  await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).collection("verifications").doc("current").delete()
-  );
-
-  // Step 3: A paid submission can claim ACTIVE payment, but a normal user cannot mark it VERIFIED.
-  const activateTs = pastDate(500);
-  const paidSubmission = {
+  // Phone and selfie evidence can be submitted without any payment or subscription.
+  const completedSubmission = {
     userId: ALICE_UID,
     phoneNumberMasked: "+1 ••••• 0199",
     phoneVerified: true,
@@ -1625,54 +1588,42 @@ test("Profile verification enforces owner-only records, zero-trust Blue Tick act
     selfieStoragePath: `users/${ALICE_UID}/verification/selfie_1.jpg`,
     selfieCaptured: true,
     selfieCapturedAt: pastDate(650),
-    planId: "quarterly_blue",
-    planTitle: "Quarterly Plus",
-    planPriceDisplay: "$24.99 / 3 mo",
-    billingProductId: "kindred_verified_quarterly",
-    billingPurchaseToken: "tok_play_12345",
-    billingOrderId: "GPA.1234-5678",
-    paymentStatus: "ACTIVE",
     verificationStatus: "IN_PROGRESS",
-    paidUntilMs: Date.now() + 86400000,
-    updatedAt: activateTs,
+    updatedAt: pastDate(600),
   };
-
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("verifications")
-      .doc("current")
-      .set({ ...paidSubmission, verificationStatus: "VERIFIED" })
-  );
-
   await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("verifications")
-      .doc("current")
-      .set(paidSubmission)
+    aliceDb.collection("users").doc(ALICE_UID).collection("verifications").doc("current").set(completedSubmission)
   );
 
-  // Even with a plausible purchase token and ACTIVE payment, the badge itself stays admin-only.
+  // Bob cannot read or overwrite Alice's private verification record.
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("verifications").doc("current").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("verifications").doc("current").delete()
+  );
+
+  // Even with phone and selfie completed, a normal user cannot self-approve.
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("verifications").doc("current").set({
+      ...completedSubmission,
+      verificationStatus: "VERIFIED",
+      updatedAt: pastDate(500),
+    })
+  );
   await assertFails(
     aliceDb.collection("publicProfiles").doc(ALICE_UID).update({
       isVerified: true,
       verifiedTier: "BLUE_QUARTERLY",
-      updatedAt: activateTs,
+      updatedAt: pastDate(500),
     })
   );
 
-  // Admin approval activates the badge and verification record.
+  // Admin approval activates the free identity badge.
   const approvalBatch = adminDb.batch();
   approvalBatch.update(
     adminDb.collection("users").doc(ALICE_UID).collection("verifications").doc("current"),
-    {
-      verificationStatus: "VERIFIED",
-      paymentStatus: "ACTIVE",
-      updatedAt: pastDate(400),
-    }
+    { verificationStatus: "VERIFIED", updatedAt: pastDate(400) }
   );
   approvalBatch.update(adminDb.collection("publicProfiles").doc(ALICE_UID), {
     isVerified: true,
@@ -1681,7 +1632,7 @@ test("Profile verification enforces owner-only records, zero-trust Blue Tick act
   });
   await assertSucceeds(approvalBatch.commit());
 
-  // Admin can list verification records and revoke/approve another user's Blue Tick
+  // Admin can list verification records and revoke/approve another user's badge.
   await assertSucceeds(adminDb.collectionGroup("verifications").get());
   await assertSucceeds(
     adminDb.collection("publicProfiles").doc(ALICE_UID).update({
@@ -1691,18 +1642,13 @@ test("Profile verification enforces owner-only records, zero-trust Blue Tick act
     })
   );
   await assertSucceeds(
-    adminDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("verifications")
-      .doc("current")
-      .update({
-        verificationStatus: "REVOKED",
-        paymentStatus: "EXPIRED",
-        updatedAt: pastDate(300),
-      })
+    adminDb.collection("users").doc(ALICE_UID).collection("verifications").doc("current").update({
+      verificationStatus: "REVOKED",
+      updatedAt: pastDate(300),
+    })
   );
 });
+
 
 test("Admin email fallback requires a verified email and admin-doc access still works", async () => {
   const unverifiedAdminDb = testEnv
@@ -1750,8 +1696,6 @@ test("Admin email fallback requires a verified email and admin-doc access still 
       phoneVerifiedAt: pastDate(900),
       selfieCaptured: true,
       selfieCapturedAt: pastDate(850),
-      billingPurchaseToken: "tok_play_pending_12345",
-      paymentStatus: "ACTIVE",
       verificationStatus: "IN_PROGRESS",
       updatedAt: pastDate(800),
     });
