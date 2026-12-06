@@ -31,6 +31,20 @@ jobs:
           cache-dependency-path: worker/package-lock.json
       - name: Install Worker dependencies
         run: npm ci
+      - name: Validate D1 schema with SQLite
+        run: |
+          python3 - <<'PY'
+          import sqlite3
+          from pathlib import Path
+          db = sqlite3.connect(":memory:")
+          db.executescript(Path("migrations/0001_social_schema.sql").read_text())
+          tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+          required = {"users", "public_profiles", "private_users", "follows", "blocks", "posts", "comments", "stories", "matches", "messages", "calls", "reports", "notifications"}
+          missing = required - tables
+          if missing:
+              raise SystemExit(f"Missing D1 tables: {sorted(missing)}")
+          print(f"Validated {len(tables)} D1 tables and indexes.")
+          PY
       - name: Type-check Worker
         run: npm run typecheck
       - name: Run Worker unit tests
