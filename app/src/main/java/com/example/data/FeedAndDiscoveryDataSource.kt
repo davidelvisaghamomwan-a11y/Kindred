@@ -1,7 +1,6 @@
 package com.example.data
 
 import android.util.Log
-import com.example.BuildConfig
 import com.example.model.FeedPost
 import com.example.model.PublicProfile
 import com.example.model.VideoPost
