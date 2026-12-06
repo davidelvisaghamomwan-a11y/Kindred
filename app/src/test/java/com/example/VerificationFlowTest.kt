@@ -63,7 +63,7 @@ class VerificationFlowTest {
     }
 
     @Test
-    fun verificationScreen_gatesSubscribeUntilPhoneAndSelfieCompleted() {
+    fun verificationScreen_showsFreeReviewAndPhoneAndSelfieSteps() {
         val myProfile = PublicProfile(
             userId = "u_1",
             displayName = "Jordan Lee",
@@ -82,8 +82,6 @@ class VerificationFlowTest {
                         onBack = {},
                         onPhoneVerified = { _, _ -> },
                         onSubmitSelfie = { _, _ -> },
-                        onActivateSubscription = { _, _, _, _, _ -> },
-                        enableBillingClient = false,
                         initialLinkedAccountPhone = ""
                     )
                 }
@@ -93,12 +91,11 @@ class VerificationFlowTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("verification_phone_input").assertIsDisplayed()
         composeTestRule.onNodeWithTag("verification_capture_selfie_button").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("verification_plan_card_monthly_blue").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("verification_subscribe_button").performScrollTo().assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("verification_review_info").performScrollTo().assertIsDisplayed()
     }
 
     @Test
-    fun verificationScreen_enablesSubscribeWhenPhoneAndSelfieVerified() {
+    fun verificationScreen_showsReviewStatusAfterPhoneAndSelfie() {
         val myProfile = PublicProfile(
             userId = "u_2",
             displayName = "Maya Patel",
@@ -136,8 +133,7 @@ class VerificationFlowTest {
 
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("verification_phone_verified_label").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("verification_plan_card_annual_blue").performScrollTo().performClick()
-        composeTestRule.onNodeWithTag("verification_subscribe_button").performScrollTo().assertIsEnabled()
+        composeTestRule.onNodeWithTag("verification_review_info").performScrollTo().assertIsDisplayed()
     }
 
     @Test
