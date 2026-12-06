@@ -2,7 +2,7 @@ import { handleD1ProfileRequest } from "./d1Social.ts";
 import { handleD1PostRequest } from "./d1Posts.ts";
 import { handleD1StoryRequest, purgeExpiredD1Stories } from "./d1Stories.ts";
 import { handleD1HighlightRequest } from "./d1Highlights.ts";
-import { handleFirestoreMigrationRequest } from "./firestoreMigration.ts";
+import { handleFirestoreMigrationRequest, runScheduledFirestoreMigrationBatch } from "./firestoreMigration.ts";
 import {
   deletePublicMediaFromCloudinary,
   getCloudinaryConfig,
@@ -852,11 +852,20 @@ export async function handleRequest(
 }
 
 export async function handleScheduled(
-  _controller: ScheduledControllerLike,
+  controller: ScheduledControllerLike,
   env: Env,
   _ctx?: ExecutionContextLike,
   deps: WorkerRuntimeDeps = {}
 ): Promise<void> {
+  if (controller.cron === "*/1 * * * *") {
+    if (!env.DB || !isServiceAccountConfigured(env)) return;
+    const migrationBackend = new HttpFirebaseAdminBackend(env, {
+      fetcher: deps.fetcher,
+      nowSec: deps.nowSec,
+    });
+    await runScheduledFirestoreMigrationBatch(env, migrationBackend);
+    return;
+  }
   const nowMs = deps.nowMs?.() ?? Date.now();
   if (env.DB) await purgeExpiredD1Stories(env, nowMs).catch(() => 0);
   if (!deps.adminBackend && !isServiceAccountConfigured(env)) {
