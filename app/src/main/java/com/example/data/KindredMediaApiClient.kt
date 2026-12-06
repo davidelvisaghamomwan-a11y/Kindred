@@ -415,6 +415,43 @@ class KindredMediaApiClient(
         return d1Request("/v1/posts/${URLEncoder.encode(postId, "UTF-8")}", "DELETE", null, timeoutMs)
     }
 
+    suspend fun fetchD1GiftWallet(timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS): Result<JSONObject> =
+        d1Request("/v1/wallet", "GET", null, timeoutMs)
+
+    suspend fun sendD1GiftCoins(
+        recipientUid: String,
+        amountCoins: Long,
+        message: String,
+        requestId: String,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (recipientUid.isBlank() || amountCoins !in 1L..100_000L || requestId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Invalid gift details."))
+        }
+        val payload = JSONObject()
+            .put("recipientUid", recipientUid)
+            .put("amountCoins", amountCoins)
+            .put("message", message.take(140))
+            .put("requestId", requestId)
+        return d1Request("/v1/wallet/gifts", "POST", payload, timeoutMs)
+    }
+
+    suspend fun requestD1GiftWithdrawal(
+        amountCoins: Long,
+        requestId: String,
+        timeoutMs: Long = DEFAULT_CONTROL_TIMEOUT_MS
+    ): Result<JSONObject> {
+        if (amountCoins < 1L || requestId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Enter a valid withdrawal amount."))
+        }
+        return d1Request(
+            "/v1/wallet/withdrawals",
+            "POST",
+            JSONObject().put("amountCoins", amountCoins).put("requestId", requestId),
+            timeoutMs
+        )
+    }
+
     private suspend fun d1Request(
         path: String,
         method: String,
