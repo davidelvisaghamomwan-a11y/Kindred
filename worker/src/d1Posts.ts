@@ -1,0 +1,213 @@
+import { extractBearerToken, verifyFirebaseIdToken } from "./firebaseAuth.ts";
+import { HttpError } from "./types.ts";
+import type { Env, VerifiedFirebaseUser } from "./types.ts";
+
+interface PostDeps {
+  nowMs: number;
+  nowSec?: () => number;
+  fetcher?: typeof fetch;
+  overrideKeyByKid?: (kid: string) => Promise<CryptoKey | null>;
+  isStaff?: (uid: string, email?: string, emailVerified?: boolean) => Promise<boolean>;
+}
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
+  status,
+  headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" },
+});
+const iso = (ms: number) => new Date(ms).toISOString();
+const inlineData = (value: unknown): boolean => {
+  if (typeof value === "string") return /^data:[^,]*;base64,/i.test(value.trim());
+  if (Array.isArray(value)) return value.some(inlineData);
+  if (value && typeof value === "object") return Object.values(value as Record<string, unknown>).some(inlineData);
+  return false;
+};
+export function d1PostVisibilityAllowed(level: unknown, follower: boolean, isStaff = false): boolean {
+  if (isStaff) return true;
+  if (typeof level !== "string") return false;
+  const normalized = level.toUpperCase();
+  if (normalized === "EVERYONE") return true;
+  if (normalized === "FOLLOWERS_ONLY" || normalized === "FRIENDS_ONLY" || normalized === "MATCHES_AND_FRIENDS") return follower;
+  return false;
+}
+function validStorageKey(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 1024 &&
+    !value.startsWith("/") && !value.includes("..") && !/^https?:\/\//i.test(value) &&
+    !/^data:/i.test(value) && !value.includes("\\");
+}
+function safePostPayload(input: Record<string, unknown>, author: Record<string, unknown>): Record<string, unknown> {
+  if (inlineData(input)) throw new HttpError(413, "INLINE_MEDIA_NOT_ALLOWED", "Upload post media to Cloudflare R2 before creating a post.");
+  const caption = typeof input.caption === "string" ? input.caption.trim() : "";
+  if (caption.length > 2200) throw new HttpError(400, "CAPTION_TOO_LONG", "Post captions cannot exceed 2200 characters.");
+  const mediaType = typeof input.mediaType === "string" ? input.mediaType.toUpperCase() : "NONE";
+  if (!["NONE", "PHOTO", "VIDEO", "CAROUSEL"].includes(mediaType)) throw new HttpError(400, "INVALID_MEDIA_TYPE", "Unsupported post media type.");
+  const paths = Array.isArray(input.mediaStoragePaths) ? input.mediaStoragePaths : [];
+  if (paths.length > 10 || paths.some(path => !validStorageKey(path))) throw new HttpError(400, "INVALID_MEDIA_REFERENCE", "Post media must use valid R2 object keys.");
+  const single = input.mediaStoragePath;
+  if (single !== undefined && single !== null && !validStorageKey(single)) throw new HttpError(400, "INVALID_MEDIA_REFERENCE", "Post media must use a valid R2 object key.");
+  const thumb = input.thumbnailStoragePath;
+  if (thumb !== undefined && thumb !== null && !validStorageKey(thumb)) throw new HttpError(400, "INVALID_MEDIA_REFERENCE", "Post thumbnail must use a valid R2 object key.");
+  if (mediaType !== "NONE" && !single && paths.length === 0) throw new HttpError(400, "MEDIA_REQUIRED", "Upload media to R2 before creating this post.");
+  return {
+    userId: "", // filled with verified UID by caller
+    authorId: "",
+    authorName: String(author.displayName ?? "").slice(0, 80),
+    authorPhoto: typeof author.photoStoragePath === "string" ? author.photoStoragePath : null,
+    authorCountry: typeof author.country === "string" ? author.country : null,
+    authorCity: typeof author.cityLabel === "string" ? author.cityLabel : null,
+    caption,
+    mediaType,
+    mediaStoragePath: single ?? null,
+    mediaStoragePaths: paths,
+    thumbnailStoragePath: thumb ?? null,
+    mediaMimeType: typeof input.mediaMimeType === "string" ? input.mediaMimeType.slice(0, 100) : null,
+    mediaDurationSec: Math.max(0, Math.min(3600, Number(input.mediaDurationSec ?? 0) || 0)),
+    mediaByteSize: Math.max(0, Math.min(100_000_000, Number(input.mediaByteSize ?? 0) || 0)),
+    location: typeof input.location === "string" ? input.location.trim().slice(0, 160) : "",
+    likedByUids: [],
+    likesCount: 0,
+    savedByUids: [],
+    commentCount: 0,
+  };
+}
+async function authenticate(request: Request, env: Env, deps: PostDeps): Promise<VerifiedFirebaseUser> {
+  if (!env.FIREBASE_PROJECT_ID?.trim()) throw new HttpError(500, "SERVER_MISCONFIGURED", "Firebase project is not configured.");
+  return verifyFirebaseIdToken(extractBearerToken(request), {
+    projectId: env.FIREBASE_PROJECT_ID, nowSec: deps.nowSec?.(), fetcher: deps.fetcher, overrideKeyByKid: deps.overrideKeyByKid,
+  });
+}
+async function blocked(db: D1Database, a: string, b: string): Promise<boolean> {
+  return Boolean(await db.prepare("SELECT 1 FROM blocks WHERE (blocker_uid=? AND blocked_uid=?) OR (blocker_uid=? AND blocked_uid=?) LIMIT 1").bind(a, b, b, a).first());
+}
+async function staff(deps: PostDeps, user: VerifiedFirebaseUser): Promise<boolean> {
+  return deps.isStaff ? deps.isStaff(user.uid, user.email, user.emailVerified) : false;
+}
+async function canReadAuthor(db: D1Database, viewerUid: string, authorUid: string, isStaff: boolean): Promise<boolean> {
+  if (viewerUid === authorUid || isStaff) return true;
+  const profile = await db.prepare("SELECT photos_visibility,videos_visibility,info_visibility,discoverable,suspended FROM public_profiles WHERE uid=?").bind(authorUid).first<{
+    photos_visibility: string; videos_visibility: string; info_visibility: string; discoverable: number; suspended: number;
+  }>();
+  if (!profile || profile.suspended === 1) return false;
+  const isPrivate = profile.photos_visibility !== "EVERYONE" && profile.videos_visibility !== "EVERYONE" && profile.info_visibility !== "EVERYONE";
+  if (!isPrivate && profile.discoverable !== 0) return true;
+  return Boolean(await db.prepare("SELECT 1 FROM follows WHERE follower_uid=? AND following_uid=?").bind(viewerUid, authorUid).first());
+}
+async function canReadPost(db: D1Database, viewerUid: string, post: { author_uid: string; test_community_id?: string | null }, isStaff: boolean): Promise<boolean> {
+  if (await blocked(db, viewerUid, post.author_uid)) return false;
+  if (!await canReadAuthor(db, viewerUid, post.author_uid, isStaff)) return false;
+  if (post.test_community_id) {
+    const member = await db.prepare("SELECT 1 FROM test_community_members WHERE community_id=? AND user_uid=?").bind(post.test_community_id, viewerUid).first();
+    if (!member && !isStaff) return false;
+  }
+  return true;
+}
+function parseObject(value: unknown): Record<string, unknown> {
+  if (typeof value !== "string") return {};
+  try { const parsed = JSON.parse(value); return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {}; } catch { return {}; }
+}
+export async function handleD1PostRequest(request: Request, env: Env, deps: PostDeps): Promise<Response> {
+  if (!env.DB) throw new HttpError(503, "D1_NOT_CONFIGURED", "D1 database binding DB is not available.");
+  const user = await authenticate(request, env, deps);
+  const db = env.DB;
+  const url = new URL(request.url);
+  const path = url.pathname;
+  const method = request.method.toUpperCase();
+  const isStaff = await staff(deps, user);
+
+  if (path === "/v1/posts" && method === "POST") {
+    const body = await request.json().catch(() => null) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "INVALID_BODY", "A post object is required.");
+    const authorRow = await db.prepare("SELECT payload FROM public_profiles WHERE uid=?").bind(user.uid).first<{payload: string}>();
+    if (!authorRow) throw new HttpError(409, "PROFILE_REQUIRED", "Complete your profile before posting.");
+    const author = parseObject(authorRow.payload);
+    if (author.suspended === true) throw new HttpError(403, "ACCOUNT_SUSPENDED", "This account cannot publish posts.");
+    const payload = safePostPayload(body, author);
+    payload.userId = user.uid;
+    payload.authorId = user.uid;
+    const id = crypto.randomUUID();
+    const now = iso(deps.nowMs);
+    const visibility = author.photosVisibility !== "EVERYONE" && author.videosVisibility !== "EVERYONE" && author.infoVisibility !== "EVERYONE" ? "FOLLOWERS_ONLY" : "PUBLIC";
+    const testCommunityId = typeof author.testCommunityId === "string" ? author.testCommunityId : null;
+    await db.prepare("INSERT INTO posts(id,author_uid,media_type,visibility,test_community_id,created_at,updated_at,payload) VALUES(?,?,?,?,?,?,?,?)")
+      .bind(id, user.uid, payload.mediaType, visibility, testCommunityId, now, now, JSON.stringify(payload)).run();
+    return json({ ok: true, id, post: { id, ...payload, createdAt: now } }, 201);
+  }
+
+  if (path === "/v1/posts" && method === "GET") {
+    const rawLimit = Number(url.searchParams.get("limit") ?? 20);
+    const limit = Math.max(1, Math.min(50, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 20));
+    const cursor = url.searchParams.get("before");
+    if (cursor && cursor.length > 64) throw new HttpError(400, "INVALID_CURSOR", "Invalid feed cursor.");
+    const rows = await db.prepare(
+      "SELECT id,author_uid,test_community_id,created_at,payload FROM posts WHERE (? IS NULL OR created_at < ?) ORDER BY created_at DESC,id DESC LIMIT ?"
+    ).bind(cursor, cursor, limit + 1).all<{id:string;author_uid:string;test_community_id:string|null;created_at:string;payload:string}>();
+    const posts = [];
+    for (const row of rows.results.slice(0, limit)) {
+      if (!await canReadPost(db, user.uid, row, isStaff)) continue;
+      const liked = await db.prepare("SELECT 1 FROM post_likes WHERE post_id=? AND user_uid=?").bind(row.id, user.uid).first();
+      const saved = await db.prepare("SELECT 1 FROM post_saves WHERE post_id=? AND user_uid=?").bind(row.id, user.uid).first();
+      const count = await db.prepare("SELECT COUNT(*) AS count FROM post_likes WHERE post_id=?").bind(row.id).first<{count:number}>();
+      posts.push({ id: row.id, ...parseObject(row.payload), likedByMe: Boolean(liked), savedByMe: Boolean(saved), likesCount: Number(count?.count ?? 0), createdAt: row.created_at });
+    }
+    return json({ ok: true, posts, nextCursor: rows.results.length > limit ? rows.results[limit - 1]?.created_at ?? null : null });
+  }
+
+  const match = path.match(/^\/v1\/posts\/([^/]+)(?:\/(like|comments))?$/);
+  if (!match) throw new HttpError(404, "NOT_FOUND", "Post route not found.");
+  const postId = decodeURIComponent(match[1]);
+  if (!postId || postId.length > 128) throw new HttpError(400, "INVALID_POST_ID", "Invalid post identifier.");
+  const action = match[2] ?? "";
+  const post = await db.prepare("SELECT id,author_uid,test_community_id,created_at,payload FROM posts WHERE id=?").bind(postId)
+    .first<{id:string;author_uid:string;test_community_id:string|null;created_at:string;payload:string}>();
+  if (!post) throw new HttpError(404, "NOT_FOUND", "Post not found.");
+  if (!await canReadPost(db, user.uid, post, isStaff)) throw new HttpError(404, "NOT_FOUND", "Post not found.");
+
+  if (!action && method === "DELETE") {
+    if (post.author_uid !== user.uid && !isStaff) throw new HttpError(403, "FORBIDDEN", "Only the post owner or authorised staff can remove this post.");
+    await db.prepare("DELETE FROM posts WHERE id=?").bind(postId).run();
+    if (post.author_uid !== user.uid && isStaff) {
+      const now = iso(deps.nowMs);
+      await db.prepare("INSERT INTO admin_activity_log(id,actor_uid,target_uid,created_at,payload) VALUES(?,?,?,?,?)")
+        .bind(crypto.randomUUID(), user.uid, post.author_uid, now, JSON.stringify({ action: "DELETE_POST", contentId: postId, contentType: "POST" })).run();
+      await db.prepare("INSERT INTO moderation_notices(id,target_uid,moderator_uid,is_read,created_at,payload) VALUES(?,?,?,?,?,?)")
+        .bind(crypto.randomUUID(), post.author_uid, user.uid, 0, now, JSON.stringify({ contentType: "POST", contentId: postId, reason: "Removed by moderation" })).run();
+    }
+    return json({ ok: true, deleted: true });
+  }
+
+  if (action === "like" && method === "PUT") {
+    const body = await request.json().catch(() => null) as { liked?: unknown } | null;
+    if (!body || typeof body.liked !== "boolean") throw new HttpError(400, "INVALID_BODY", "A boolean liked value is required.");
+    if (body.liked) await db.prepare("INSERT OR IGNORE INTO post_likes(post_id,user_uid,created_at) VALUES(?,?,?)").bind(postId,user.uid,iso(deps.nowMs)).run();
+    else await db.prepare("DELETE FROM post_likes WHERE post_id=? AND user_uid=?").bind(postId,user.uid).run();
+    const count = await db.prepare("SELECT COUNT(*) AS count FROM post_likes WHERE post_id=?").bind(postId).first<{count:number}>();
+    return json({ ok: true, liked: body.liked, likesCount: Number(count?.count ?? 0) });
+  }
+
+  if (action === "comments" && method === "GET") {
+    const rows = await db.prepare("SELECT id,author_uid,created_at,payload FROM comments WHERE post_id=? ORDER BY created_at ASC LIMIT 100").bind(postId)
+      .all<{id:string;author_uid:string;created_at:string;payload:string}>();
+    const comments = [];
+    for (const row of rows.results) {
+      if (await blocked(db, user.uid, row.author_uid)) continue;
+      comments.push({ id: row.id, ...parseObject(row.payload), createdAt: row.created_at });
+    }
+    return json({ ok: true, comments });
+  }
+
+  if (action === "comments" && method === "POST") {
+    const body = await request.json().catch(() => null) as Record<string, unknown> | null;
+    const text = typeof body?.text === "string" ? body.text.trim() : "";
+    if (!text || text.length > 1000) throw new HttpError(400, "INVALID_COMMENT", "Comment text must contain 1–1000 characters.");
+    const id = crypto.randomUUID();
+    const now = iso(deps.nowMs);
+    const profileRow = await db.prepare("SELECT payload FROM public_profiles WHERE uid=?").bind(user.uid).first<{payload:string}>();
+    const author = parseObject(profileRow?.payload);
+    const payload = { postId, userId: user.uid, authorId: user.uid, authorName: String(author.displayName ?? "").slice(0,80), authorPhoto: typeof author.photoStoragePath === "string" ? author.photoStoragePath : null, text, likedByUids: [] };
+    await db.batch([
+      db.prepare("INSERT INTO comments(id,post_id,author_uid,created_at,payload) VALUES(?,?,?,?,?)").bind(id,postId,user.uid,now,JSON.stringify(payload)),
+      db.prepare("UPDATE posts SET updated_at=? WHERE id=?").bind(now,postId),
+    ]);
+    return json({ ok: true, comment: { id, ...payload, createdAt: now } }, 201);
+  }
+
+  throw new HttpError(405, "METHOD_NOT_ALLOWED", "Method not allowed for this post route.");
+}
