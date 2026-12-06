@@ -1,12 +1,13 @@
 import { handleD1ProfileRequest } from "./d1Social.ts";
 import { handleD1PostRequest } from "./d1Posts.ts";
 import { handleD1StoryRequest, purgeExpiredD1Stories } from "./d1Stories.ts";
+import { handleD1HighlightRequest } from "./d1Highlights.ts";
 import {
   deletePublicMediaFromCloudinary,
   getCloudinaryConfig,
   uploadPublicMediaToCloudinary,
 } from "./cloudinary.ts";
-import { getAllowedAdminEmails, hasAdminOrModeratorRecord, HttpFirebaseAdminBackend, verifyAdminRequest } from "./firebaseAdmin.ts";
+import { getAllowedAdminEmails, hasAdminOrModeratorRecord, hasAdminRecord, HttpFirebaseAdminBackend, verifyAdminRequest } from "./firebaseAdmin.ts";
 import type { FirebaseAdminBackend } from "./firebaseAdmin.ts";
 import { extractBearerToken, verifyFirebaseIdToken } from "./firebaseAuth.ts";
 import { createSignedPrivateMediaUrl, verifySignedPrivateMediaParams } from "./signing.ts";
@@ -628,6 +629,21 @@ export async function handleRequest(
         signingConfigured: Boolean(env.MEDIA_SIGNING_SECRET?.trim()),
         d1DatabaseBound: Boolean(env.DB),
         testCommunityConfigured: isServiceAccountConfigured(env),
+      });
+    }
+
+    if (path.startsWith("/v1/highlights")) {
+      const backend = resolveAdminBackend(env, deps);
+      return await handleD1HighlightRequest(request, env, {
+        nowMs: deps.nowMs?.() ?? Date.now(),
+        nowSec: deps.nowSec,
+        fetcher: deps.fetcher,
+        overrideKeyByKid: deps.overrideKeyByKid,
+        // Existing Firestore policy grants this override to admins, not moderators.
+        isAdmin: async (uid, email, emailVerified) => {
+          if (emailVerified && email && getAllowedAdminEmails(env).has(email.toLowerCase())) return true;
+          return hasAdminRecord(backend, uid);
+        },
       });
     }
 
