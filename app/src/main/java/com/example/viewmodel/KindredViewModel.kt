@@ -1454,6 +1454,16 @@ class KindredViewModel(
             initialValue = emptyList()
         )
 
+    fun observeStoryComments(storyId: String): Flow<List<FeedComment>> {
+        val cleanStoryId = storyId.trim()
+        if (cleanStoryId.isBlank()) return flowOf(emptyList())
+        return socialRepo.observeStoryComments(cleanStoryId, currentUserId)
+            .catch { error ->
+                if (error is CancellationException) throw error
+                emit(emptyList())
+            }
+    }
+
     fun observeFeedComments(postId: String): Flow<List<FeedComment>> {
         val cleanPostId = postId.trim()
         if (cleanPostId.isBlank()) return flowOf(emptyList())
@@ -3762,6 +3772,21 @@ class KindredViewModel(
                 }
                 .onFailure { err ->
                     _actionStatusMessage.value = err.localizedMessage ?: "Could not update saved post"
+                }
+        }
+    }
+
+    fun addStoryComment(storyId: String, text: String, onDone: (Boolean) -> Unit = {}) {
+        val snap = (dashboardState.value as? UiState.Success)?.data
+        viewModelScope.launch {
+            socialRepo.addStoryComment(storyId, snap?.myProfile, defaultDisplayName, text)
+                .onSuccess {
+                    _actionStatusMessage.value = "Comment posted"
+                    onDone(true)
+                }
+                .onFailure {
+                    _actionStatusMessage.value = it.localizedMessage ?: "Could not post story comment"
+                    onDone(false)
                 }
         }
     }
