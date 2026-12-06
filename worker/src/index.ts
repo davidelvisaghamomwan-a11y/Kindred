@@ -1,4 +1,5 @@
 import { handleD1ProfileRequest } from "./d1Social.ts";
+import { handleD1PostRequest } from "./d1Posts.ts";
 import {
   deletePublicMediaFromCloudinary,
   getCloudinaryConfig,
@@ -626,6 +627,20 @@ export async function handleRequest(
         signingConfigured: Boolean(env.MEDIA_SIGNING_SECRET?.trim()),
         d1DatabaseBound: Boolean(env.DB),
         testCommunityConfigured: isServiceAccountConfigured(env),
+      });
+    }
+
+    if (path.startsWith("/v1/posts")) {
+      const backend = resolveAdminBackend(env, deps);
+      return await handleD1PostRequest(request, env, {
+        nowMs: deps.nowMs?.() ?? Date.now(),
+        nowSec: deps.nowSec,
+        fetcher: deps.fetcher,
+        overrideKeyByKid: deps.overrideKeyByKid,
+        isStaff: async (uid, email, emailVerified) => {
+          if (emailVerified && email && getAllowedAdminEmails(env).has(email.toLowerCase())) return true;
+          return hasAdminOrModeratorRecord(backend, uid);
+        },
       });
     }
 
