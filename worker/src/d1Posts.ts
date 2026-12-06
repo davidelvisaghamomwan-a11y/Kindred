@@ -232,6 +232,12 @@ export async function handleD1PostRequest(request: Request, env: Env, deps: Post
     await db.batch([
       db.prepare("DELETE FROM comments WHERE id=? AND post_id=?").bind(commentId,postId),
       db.prepare("UPDATE posts SET updated_at=?,payload=json_set(payload,'$.commentCount',MAX(0,COALESCE(json_extract(payload,'$.commentCount'),0)-1)) WHERE id=?").bind(now,postId),
+      ...(isStaff && comment.author_uid !== user.uid ? [
+        db.prepare("INSERT INTO admin_activity_log(id,actor_uid,target_uid,created_at,payload) VALUES(?,?,?,?,?)")
+          .bind(crypto.randomUUID(), user.uid, comment.author_uid, now, JSON.stringify({ action: "DELETE_COMMENT", contentId: commentId, parentContentId: postId, contentType: "COMMENT" })),
+        db.prepare("INSERT INTO moderation_notices(id,target_uid,moderator_uid,is_read,created_at,payload) VALUES(?,?,?,?,?,?)")
+          .bind(crypto.randomUUID(), comment.author_uid, user.uid, 0, now, JSON.stringify({ contentType: "COMMENT", contentId: commentId, parentContentId: postId, reason: "Removed by moderation" })),
+      ] : []),
     ]);
     return json({ ok: true, deleted: true });
   }
