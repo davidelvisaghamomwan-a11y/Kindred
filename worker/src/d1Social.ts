@@ -16,6 +16,25 @@ function allowed(level: unknown, follower: boolean, friend: boolean, match: bool
  if(v==="MATCHES_AND_FRIENDS") return follower || friend || match;
  return false;
 }
+export function serializeD1Profile(profile: Record<string,unknown>): string {
+// D1 stores metadata only. Reject legacy inline image payloads rather than persisting
+// base64 media in the relational database; callers must upload media to R2 first.
+
+const containsInlineMedia = (value: unknown, key = ""): boolean => {
+ if (typeof value === "string") return /^data:[^,]*;base64,/i.test(value.trim());
+ if (Array.isArray(value)) return value.some(item => containsInlineMedia(item,key));
+ if (value && typeof value === "object") return Object.entries(value as Record<string,unknown>).some(([childKey,child]) => containsInlineMedia(child,childKey));
+ return false;
+};
+if (containsInlineMedia(profile)) throw new HttpError(413,"INLINE_MEDIA_NOT_ALLOWED","Upload profile images to Cloudflare R2 before saving the profile.");
+if (profile.photoDataUrl !== undefined && profile.photoDataUrl !== null && typeof profile.photoDataUrl !== "string") throw new HttpError(400,"INVALID_PROFILE_MEDIA","Profile photo reference must be a string.");
+if (Array.isArray(profile.profilePhotos) && profile.profilePhotos.length > 12) throw new HttpError(400,"TOO_MANY_PROFILE_PHOTOS","A profile can contain at most 12 photo references.");
+if (Array.isArray(profile.profilePhotos) && profile.profilePhotos.some(item => typeof item !== "string" || item.length > 2048)) throw new HttpError(400,"INVALID_PROFILE_MEDIA","Profile photo references must be strings no longer than 2048 characters.");
+const serializedProfile = JSON.stringify(profile);
+if (new TextEncoder().encode(serializedProfile).byteLength > 32768) throw new HttpError(413,"PROFILE_TOO_LARGE","Profile metadata exceeds the 32 KB limit.");
+  return serializedProfile;
+}
+
 export async function handleD1ProfileRequest(request: Request, env: Env, deps: AuthDeps): Promise<Response> {
  if(!env.DB) throw new HttpError(503,"D1_NOT_CONFIGURED","D1 database binding DB is not available.");
  const user=await auth(request,env,deps), url=new URL(request.url), method=request.method.toUpperCase();
@@ -23,21 +42,7 @@ export async function handleD1ProfileRequest(request: Request, env: Env, deps: A
   const body=await request.json().catch(()=>null) as Record<string,unknown>|null;
   if(!body||typeof body!=="object"||Array.isArray(body)) throw new HttpError(400,"INVALID_BODY","A profile object is required.");
   const profile:Record<string,unknown>={}; for(const key of FIELDS) if(body[key]!==undefined) profile[key]=body[key];
-  // D1 stores metadata only. Reject legacy inline image payloads rather than persisting
-  // base64 media in the relational database; callers must upload media to R2 first.
-  
-  const containsInlineMedia = (value: unknown, key = ""): boolean => {
-   if (typeof value === "string") return /^data:[^,]*;base64,/i.test(value.trim());
-   if (Array.isArray(value)) return value.some(item => containsInlineMedia(item,key));
-   if (value && typeof value === "object") return Object.entries(value as Record<string,unknown>).some(([childKey,child]) => containsInlineMedia(child,childKey));
-   return false;
-  };
-  if (containsInlineMedia(profile)) throw new HttpError(413,"INLINE_MEDIA_NOT_ALLOWED","Upload profile images to Cloudflare R2 before saving the profile.");
-  if (profile.photoDataUrl !== undefined && profile.photoDataUrl !== null && typeof profile.photoDataUrl !== "string") throw new HttpError(400,"INVALID_PROFILE_MEDIA","Profile photo reference must be a string.");
-  if (Array.isArray(profile.profilePhotos) && profile.profilePhotos.length > 12) throw new HttpError(400,"TOO_MANY_PROFILE_PHOTOS","A profile can contain at most 12 photo references.");
-  if (Array.isArray(profile.profilePhotos) && profile.profilePhotos.some(item => typeof item !== "string" || item.length > 2048)) throw new HttpError(400,"INVALID_PROFILE_MEDIA","Profile photo references must be strings no longer than 2048 characters.");
-  const serializedProfile = JSON.stringify(profile);
-  if (new TextEncoder().encode(serializedProfile).byteLength > 32768) throw new HttpError(413,"PROFILE_TOO_LARGE","Profile metadata exceeds the 32 KB limit.");
+  const serializedProfile = serializeD1Profile(profile);
   const now=new Date(deps.nowMs).toISOString(), username=typeof profile.username==="string"?profile.username.trim().toLowerCase():"";
   if(username && !/^[a-z0-9._]{3,30}$/.test(username)) throw new HttpError(400,"INVALID_USERNAME","Username must be 3–30 characters using letters, numbers, dots or underscores.");
   const stmts=[
