@@ -76,6 +76,10 @@ export async function handleD1HighlightRequest(request:Request,env:Env,deps:High
     if(cover!=null&&!isValidD1HighlightStoryKey(user.uid,cover)) throw new HttpError(400,"INVALID_MEDIA_REFERENCE","Highlight cover must use your own R2 stories folder.");
     if(typeof cover==="string"&&!await env.KINDRED_PUBLIC.head(cover)) throw new HttpError(400,"MEDIA_NOT_FOUND","Highlight cover was not found in R2.");
     const storyItems=sanitizeStoryItems(user.uid,body.storyItems);
+    for(const item of storyItems){
+      const mediaKeys=[item.mediaStoragePath,item.thumbnailStoragePath].filter((key):key is string=>typeof key==="string");
+      for(const key of mediaKeys) if(!await env.KINDRED_PUBLIC.head(key)) throw new HttpError(400,"MEDIA_NOT_FOUND","A highlight story media object was not found in R2.");
+    }
     const id=crypto.randomUUID(),now=iso(deps.nowMs);
     const payload={userId:user.uid,title,coverStoragePath:typeof cover==="string"?cover:null,storyItems,createdAt:now};
     await db.prepare("INSERT INTO story_highlights(id,owner_uid,title,cover_storage_path,payload,created_at) VALUES(?,?,?,?,?,?)")
@@ -119,6 +123,12 @@ export async function handleD1HighlightRequest(request:Request,env:Env,deps:High
     if(cover!=null&&!isValidD1HighlightStoryKey(row.owner_uid,cover)) throw new HttpError(400,"INVALID_MEDIA_REFERENCE","Highlight cover must use its owner's R2 stories folder.");
     if(typeof cover==="string"&&!await env.KINDRED_PUBLIC.head(cover)) throw new HttpError(400,"MEDIA_NOT_FOUND","Highlight cover was not found in R2.");
     const storyItems=body.storyItems===undefined?(Array.isArray(existing.storyItems)?existing.storyItems as Record<string,unknown>[]:[]):sanitizeStoryItems(row.owner_uid,body.storyItems);
+    if(body.storyItems!==undefined){
+      for(const item of storyItems){
+        const mediaKeys=[item.mediaStoragePath,item.thumbnailStoragePath].filter((key):key is string=>typeof key==="string");
+        for(const key of mediaKeys) if(!await env.KINDRED_PUBLIC.head(key)) throw new HttpError(400,"MEDIA_NOT_FOUND","A highlight story media object was not found in R2.");
+      }
+    }
     const payload={...existing,userId:row.owner_uid,title,coverStoragePath:typeof cover==="string"?cover:null,storyItems,createdAt:row.created_at};
     await db.prepare("UPDATE story_highlights SET title=?,cover_storage_path=?,payload=? WHERE id=?")
       .bind(title,payload.coverStoragePath,JSON.stringify(payload),id).run();
