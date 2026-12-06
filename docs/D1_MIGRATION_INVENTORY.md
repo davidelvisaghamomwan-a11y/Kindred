@@ -207,3 +207,10 @@ The first Worker CI run exposed two Firestore query-shape type errors in `feedWo
 - The latest Worker CI run for commit `7a42aa5fed44f9fc26a565c75324ec8485bcc655` passed type-checking, schema validation, and all 33 executed tests (38 total, 5 skipped).
 - The migration branch remains non-production: the deployment job is intentionally skipped on this branch. Android APK build and unit tests are tracked separately and must pass before any release decision.
 - Before cutover, the export/import must include every `admins/{uid}` and `moderators/{uid}` record and verify counts and representative access checks. Do not remove the Firestore staff records until that parity check passes.
+
+## Feed offload safety hold
+
+- The former `/feed`, `/reels`, and `/discovery` KV endpoints returned global snapshots without authenticating a viewer or applying per-viewer block/private-profile checks. The snapshot writer also copied entire Firestore collections into public-readable KV values.
+- These endpoints now fail closed with HTTP 503 (`FEED_OFFLOAD_NOT_READY`) until an authenticated, per-viewer privacy-filtered D1 feed is implemented. The Android `CloudflareWorkerFeedDataSource` already falls back to the existing Firestore repository when the Worker returns a non-success response; its feature flag remains disabled by default.
+- The scheduled/admin snapshot refresh now deletes the three legacy KV snapshot keys instead of repopulating them. This avoids leaving unfiltered feed, reel, or discovery data available in KV after the change is deployed.
+- Do not re-enable the feed offload flag until the replacement verifies Firebase identity, block relationships in both directions, private-account/follower access, profile section visibility, pagination, and test-community boundaries server-side.
