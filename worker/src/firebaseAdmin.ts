@@ -376,6 +376,49 @@ export class HttpFirebaseAdminBackend implements FirebaseAdminBackend {
     return docs;
   }
 
+  async listCollectionPage(
+    collectionPath: string,
+    pageSize: number = 100,
+    pageToken?: string
+  ): Promise<{ documents: FirestoreDocument[]; nextPageToken?: string }> {
+    const rel = normalizeRelativeDocPath(collectionPath);
+    const params = new URLSearchParams({ pageSize: String(Math.min(Math.max(Math.floor(pageSize), 1), 300)) });
+    if (pageToken) params.set("pageToken", pageToken);
+    const url = `${this.firestoreBaseUrl}/${rel}?${params.toString()}`;
+    const res = await this.authorizedFetch(url, { method: "GET" });
+    if (res.status === 404) return { documents: [] };
+    if (!res.ok) {
+      const err = await res.text().catch(() => "");
+      throw new HttpError(502, "FIRESTORE_ERROR", `Firestore LIST page failed (${res.status}): ${err.slice(0, 200)}`);
+    }
+    const json = (await res.json()) as {
+      documents?: Array<{ name?: string; fields?: Record<string, FirestoreValue>; createTime?: string; updateTime?: string }>;
+      nextPageToken?: string;
+    };
+    return {
+      documents: (json.documents ?? []).map((item) => parseRawRestDoc(item, this.docPrefix)),
+      nextPageToken: json.nextPageToken || undefined,
+    };
+  }
+
+  async listCollectionIds(parentDocumentPath?: string, pageToken?: string): Promise<{ collectionIds: string[]; nextPageToken?: string }> {
+    const parent = parentDocumentPath ? `/${normalizeRelativeDocPath(parentDocumentPath)}` : "";
+    const params = new URLSearchParams({ pageSize: "1000" });
+    if (pageToken) params.set("pageToken", pageToken);
+    const url = `https://firestore.googleapis.com/v1/${this.docPrefix}${parent}:listCollectionIds?${params.toString()}`;
+    const res = await this.authorizedFetch(url, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    if (res.status === 404) return { collectionIds: [] };
+    if (!res.ok) {
+      const err = await res.text().catch(() => "");
+      throw new HttpError(502, "FIRESTORE_ERROR", `Firestore listCollectionIds failed (${res.status}): ${err.slice(0, 200)}`);
+    }
+    const json = (await res.json()) as { collectionIds?: string[]; nextPageToken?: string };
+    return { collectionIds: json.collectionIds ?? [], nextPageToken: json.nextPageToken || undefined };
+  }
+
   async runQuery(spec: StructuredQuerySpec): Promise<FirestoreDocument[]> {
     const parentSuffix = spec.parentPath ? `/${normalizeRelativeDocPath(spec.parentPath)}` : "";
     const url = `${this.firestoreBaseUrl}${parentSuffix}:runQuery`;
