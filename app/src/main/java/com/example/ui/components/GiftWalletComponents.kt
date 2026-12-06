@@ -59,7 +59,7 @@ fun GiftSendDialog(
     onSend: (Long, String) -> Unit
 ) {
     var amountText by remember { mutableStateOf("10") }
-    var message by rememberSaveable { mutableStateOf("") }
+    var message by remember { mutableStateOf("") }
     val amount = amountText.toLongOrNull()
     val canSend = amount != null && amount in 1L..100_000L && amount <= availableCoins && !isSending
     AlertDialog(
@@ -121,8 +121,8 @@ fun GiftWalletDialog(
     onRequestWithdrawal: (Long) -> Unit,
     onRefresh: () -> Unit
 ) {
-    var amountText by rememberSaveable { mutableStateOf("") }
-    var showWithdrawalForm by rememberSaveable { mutableStateOf(false) }
+    var amountText by remember { mutableStateOf("") }
+    var showWithdrawalForm by remember { mutableStateOf(false) }
     val amount = amountText.toLongOrNull()
     AlertDialog(
         onDismissRequest = onDismiss,
