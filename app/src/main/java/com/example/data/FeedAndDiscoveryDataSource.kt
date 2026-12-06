@@ -11,6 +11,113 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import com.google.firebase.Timestamp
+import java.net.URLEncoder
+import java.time.Instant
+import java.util.Date
+
+internal fun parseD1FeedPostsPayload(
+    payload: JSONObject,
+    viewerUid: String,
+    workerBaseUrl: String
+): List<FeedPost> {
+    val array = payload.optJSONArray("posts") ?: return emptyList()
+    return buildList {
+        for (index in 0 until array.length()) {
+            val obj = array.optJSONObject(index) ?: continue
+            val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+            val singlePath = obj.optString("mediaStoragePath").takeIf { it.isNotBlank() }
+            val pathArray = obj.optJSONArray("mediaStoragePaths")
+            val storagePaths = buildList {
+                if (singlePath != null) add(singlePath)
+                if (pathArray != null) for (i in 0 until pathArray.length()) {
+                    pathArray.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }.distinct()
+            fun publicUrl(key: String): String {
+                val encoded = key.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+                return KindredMediaConfig.buildEndpoint(workerBaseUrl, "/media/public/$encoded")
+            }
+            val mediaUrls = storagePaths.map(::publicUrl)
+            val thumbnailPath = obj.optString("thumbnailStoragePath").takeIf { it.isNotBlank() }
+            val createdAt = runCatching { Timestamp(Date.from(Instant.parse(obj.optString("createdAt")))) }.getOrNull()
+            add(
+                FeedPost(
+                    id = id,
+                    postId = id,
+                    userId = obj.optString("userId"),
+                    authorId = obj.optString("authorId", obj.optString("userId")),
+                    authorName = obj.optString("authorName"),
+                    authorPhoto = obj.optString("authorPhoto").takeIf { it.isNotBlank() },
+                    authorCountry = obj.optString("authorCountry").takeIf { it.isNotBlank() },
+                    authorCity = obj.optString("authorCity").takeIf { it.isNotBlank() },
+                    caption = obj.optString("caption"),
+                    mediaType = obj.optString("mediaType", "NONE"),
+                    mediaStoragePath = singlePath,
+                    mediaStoragePaths = storagePaths,
+                    mediaUrl = mediaUrls.firstOrNull(),
+                    mediaUrls = mediaUrls,
+                    thumbnailStoragePath = thumbnailPath,
+                    thumbnailDataUrl = thumbnailPath?.let(::publicUrl),
+                    mediaMimeType = obj.optString("mediaMimeType").takeIf { it.isNotBlank() },
+                    mediaDurationSec = obj.optLong("mediaDurationSec", 0L),
+                    mediaByteSize = obj.optLong("mediaByteSize", 0L),
+                    chunkCount = obj.optLong("chunkCount", 0L),
+                    likedByUids = if (obj.optBoolean("likedByMe")) listOf(viewerUid) else emptyList(),
+                    likesCount = obj.optLong("likesCount", 0L),
+                    savedByUids = if (obj.optBoolean("savedByMe")) listOf(viewerUid) else emptyList(),
+                    commentCount = obj.optLong("commentCount", 0L),
+                    commentsCount = obj.optLong("commentCount", 0L),
+                    location = obj.optString("location"),
+                    createdAt = createdAt
+                )
+            )
+        }
+    }
+}
+
+internal fun parseD1ReelsPayload(
+    payload: JSONObject,
+    viewerUid: String,
+    workerBaseUrl: String
+): List<VideoPost> {
+    val array = payload.optJSONArray("reels") ?: return emptyList()
+    return buildList {
+        for (index in 0 until array.length()) {
+            val obj = array.optJSONObject(index) ?: continue
+            val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+            val mediaPath = obj.optString("mediaStoragePath").takeIf { it.isNotBlank() }
+            fun publicUrl(key: String): String {
+                val encoded = key.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+                return KindredMediaConfig.buildEndpoint(workerBaseUrl, "/media/public/$encoded")
+            }
+            val thumbnailPath = obj.optString("thumbnailStoragePath").takeIf { it.isNotBlank() }
+            val createdAt = runCatching { Timestamp(Date.from(Instant.parse(obj.optString("createdAt")))) }.getOrNull()
+            add(
+                VideoPost(
+                    id = id,
+                    userId = obj.optString("userId"),
+                    authorName = obj.optString("authorName"),
+                    authorPhoto = obj.optString("authorPhoto").takeIf { it.isNotBlank() },
+                    authorCountry = obj.optString("authorCountry").takeIf { it.isNotBlank() },
+                    caption = obj.optString("caption"),
+                    mediaStoragePath = mediaPath,
+                    thumbnailStoragePath = thumbnailPath,
+                    mediaDataUrl = mediaPath?.let(::publicUrl),
+                    thumbnailDataUrl = thumbnailPath?.let(::publicUrl),
+                    mediaMimeType = obj.optString("mediaMimeType").takeIf { it.isNotBlank() },
+                    mediaDurationSec = obj.optLong("mediaDurationSec", 0L),
+                    mediaByteSize = obj.optLong("mediaByteSize", 0L),
+                    chunkCount = obj.optLong("chunkCount", 0L),
+                    likedByUids = if (obj.optBoolean("likedByMe")) listOf(viewerUid) else emptyList(),
+                    savedByUids = if (obj.optBoolean("savedByMe")) listOf(viewerUid) else emptyList(),
+                    commentCount = obj.optLong("commentCount", 0L),
+                    createdAt = createdAt
+                )
+            )
+        }
+    }
+}
 
 object FeedAndDiscoveryConfig {
     /**
@@ -60,6 +167,16 @@ class CloudflareWorkerFeedDataSource(
         }
         return withContext(Dispatchers.IO) {
             try {
+                val d1Result = d1ApiClient.fetchD1Posts(limit = 30)
+                if (d1Result.isSuccess) {
+                    val posts = parseD1FeedPostsPayload(
+                        d1Result.getOrThrow(),
+                        viewerUid,
+                        FeedAndDiscoveryConfig.cloudflareWorkerBaseUrl
+                    )
+                    if (posts.isNotEmpty()) socialRepo?.submitExternalRefreshedFeedPosts(posts)
+                    return@withContext Result.success(posts)
+                }
                 val req = Request.Builder()
                     .url("${FeedAndDiscoveryConfig.cloudflareWorkerBaseUrl}/feed?viewerUid=$viewerUid")
                     .get()
@@ -89,6 +206,16 @@ class CloudflareWorkerFeedDataSource(
         }
         return withContext(Dispatchers.IO) {
             try {
+                val d1Result = d1ApiClient.fetchD1Reels(limit = 30)
+                if (d1Result.isSuccess) {
+                    val reels = parseD1ReelsPayload(
+                        d1Result.getOrThrow(),
+                        viewerUid,
+                        FeedAndDiscoveryConfig.cloudflareWorkerBaseUrl
+                    )
+                    if (reels.isNotEmpty()) socialRepo?.submitExternalRefreshedVideoFeed(reels)
+                    return@withContext Result.success(reels)
+                }
                 val req = Request.Builder()
                     .url("${FeedAndDiscoveryConfig.cloudflareWorkerBaseUrl}/reels?viewerUid=$viewerUid")
                     .get()
@@ -113,10 +240,11 @@ class CloudflareWorkerFeedDataSource(
     }
 
     override suspend fun fetchDiscoverableProfiles(userId: String): Result<List<PublicProfile>> {
-        if (!FeedAndDiscoveryConfig.useCloudflareFeedOffload) {
-            return fallbackSource.fetchDiscoverableProfiles(userId)
-        }
-        return withContext(Dispatchers.IO) {
+        // D1 discovery has not been implemented yet. Never use the legacy public snapshot.
+        return fallbackSource.fetchDiscoverableProfiles(userId)
+    }
+
+    private suspend fun legacyDiscoveryNotUsed(userId: String): Result<List<PublicProfile>> = withContext(Dispatchers.IO) {
             try {
                 val req = Request.Builder()
                     .url("${FeedAndDiscoveryConfig.cloudflareWorkerBaseUrl}/discovery?userId=$userId")
