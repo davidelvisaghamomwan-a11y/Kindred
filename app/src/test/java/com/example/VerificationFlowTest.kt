@@ -14,7 +14,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.printToString
 import androidx.compose.ui.unit.dp
-import com.example.model.BlueTickPlan
+import com.example.model.VerificationBadgeTier
 import com.example.model.ProfileVerificationRecord
 import com.example.model.PublicProfile
 import com.example.ui.screens.AdminDashboardScreen
@@ -56,10 +56,10 @@ class VerificationFlowTest {
     }
 
     @Test
-    fun blueTickPlanCatalog_resolvesAllTiersAndProducts() {
-        assertEquals(BlueTickPlan.MONTHLY_BLUE, BlueTickPlan.fromProductId("kindred_verified_monthly"))
-        assertEquals(BlueTickPlan.QUARTERLY_BLUE, BlueTickPlan.fromPlanId("quarterly_blue"))
-        assertEquals(BlueTickPlan.ANNUAL_BLUE, BlueTickPlan.fromTier("BLUE_ANNUAL"))
+    fun verificationBadgeTiers_resolveKnownTiers() {
+        assertEquals(VerificationBadgeTier.BLUE_MONTHLY, VerificationBadgeTier.fromTier("BLUE_MONTHLY"))
+        assertEquals(VerificationBadgeTier.BLUE_QUARTERLY, VerificationBadgeTier.fromTier("BLUE_QUARTERLY"))
+        assertEquals(VerificationBadgeTier.BLUE_ANNUAL, VerificationBadgeTier.fromTier("BLUE_ANNUAL"))
     }
 
     @Test
@@ -141,7 +141,7 @@ class VerificationFlowTest {
             displayName = "Chloe Brooks",
             username = "chloe.b",
             isVerified = true,
-            verifiedTier = BlueTickPlan.ANNUAL_BLUE.tier
+            verifiedTier = VerificationBadgeTier.BLUE_ANNUAL.tier
         )
 
         composeTestRule.setContent {
@@ -184,7 +184,7 @@ class VerificationFlowTest {
             displayName = "Alex Morgan",
             username = "alex.morgan",
             isVerified = true,
-            verifiedTier = BlueTickPlan.MONTHLY_BLUE.tier
+            verifiedTier = VerificationBadgeTier.BLUE_MONTHLY.tier
         )
 
         composeTestRule.setContent {
