@@ -144,3 +144,33 @@ export async function handleFirestoreMigrationRequest(
 
   throw new HttpError(404, "NOT_FOUND", "Firestore migration route not found.");
 }
+
+/**
+ * Cloudflare Cron uses the same bounded, idempotent batch handler as the admin
+ * endpoint. The cron starts the read-only archive on first run, then advances
+ * one page per minute without requiring an interactive Firebase ID token.
+ */
+export async function runScheduledFirestoreMigrationBatch(
+  env: Env,
+  backend: HttpFirebaseAdminBackend
+): Promise<unknown> {
+  const internalUrl = "https://kindred-internal.invalid/admin/firestore-migration";
+  const statusResponse = await handleFirestoreMigrationRequest(
+    new Request(`${internalUrl}/status`, { method: "GET" }), env, backend
+  );
+  const status = await statusResponse.json() as { migration?: MigrationState | null };
+  if (!status.migration) {
+    const startResponse = await handleFirestoreMigrationRequest(
+      new Request(`${internalUrl}/start`, { method: "POST" }), env, backend
+    );
+    if (!startResponse.ok) throw new HttpError(502, "FIRESTORE_MIGRATION_START_FAILED", "Scheduled Firestore archive could not initialize.");
+  }
+  const continueResponse = await handleFirestoreMigrationRequest(
+    new Request(`${internalUrl}/continue`, { method: "POST" }), env, backend
+  );
+  if (!continueResponse.ok) {
+    const body = await continueResponse.text().catch(() => "");
+    throw new HttpError(502, "FIRESTORE_MIGRATION_BATCH_FAILED", body.slice(0, 300));
+  }
+  return continueResponse.json();
+}
