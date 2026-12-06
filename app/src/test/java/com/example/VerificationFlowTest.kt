@@ -123,8 +123,6 @@ class VerificationFlowTest {
                         onBack = {},
                         onPhoneVerified = { _, _ -> },
                         onSubmitSelfie = { _, _ -> },
-                        onActivateSubscription = { _, _, _, _, _ -> },
-                        enableBillingClient = false,
                         initialLinkedAccountPhone = "+14155558899"
                     )
                 }
